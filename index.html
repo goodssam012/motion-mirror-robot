@@ -958,6 +958,113 @@ const ROBOTS = {
     },
   },
 
+  steam: {
+    name: "스팀", desc: "황동 톱니 · 증기 기관", swatch: "#b5893f",
+    emblem: { x: 0.085, y: 0.385, w: 0.065 },
+    dims: {
+      hipH: 0.95, chestY: 0.12, neckY: 0.44, headY: 0.05,
+      shoulderX: 0.21, shoulderY: 0.34, upperArm: 0.28, foreArm: 0.26, hand: 0.1,
+      hipX: 0.1, hipY: -0.06, thigh: 0.43, shin: 0.42,
+      footDrop: 0.07, toeZ: 0.17, heelZ: 0.07,
+    },
+    dress(J, D) {
+      const brass = std(0xd6a850, 0.26, 0.9);
+      const copper = std(0xb0653a, 0.34, 0.9);
+      const iron = std(0x2d2925, 0.55, 0.75);
+      const cream = std(0xf1e6c8, 0.5, 0);
+      const fire = glow(0xff7a1a, 2.2);
+      const amber = glow(0xffb347, 1.8);
+      // a gear: disc with teeth around its rim, axis along local Y
+      const gear = (r, n, th, mat) => {
+        const g = new THREE.Group();
+        g.add(mesh(new THREE.CylinderGeometry(r, r, th, 28), mat));
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2;
+          const t = mesh(new THREE.BoxGeometry(r * 0.32, th, r * 0.3), mat, Math.cos(a) * r * 1.08, 0, Math.sin(a) * r * 1.08);
+          t.rotation.y = -a;
+          g.add(t);
+        }
+        g.add(mesh(new THREE.CylinderGeometry(r * 0.35, r * 0.35, th * 1.4, 16), iron));
+        return g;
+      };
+      const band = (parent, r, y, tube = 0.012, mat = copper) =>
+        parent.add(mesh(new THREE.TorusGeometry(r, tube, 10, 40), mat, 0, y, 0).rotateX(Math.PI / 2));
+      const rivetRing = (parent, r, y, n) => {
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2;
+          parent.add(ball(0.008, iron, Math.cos(a) * r, y, Math.sin(a) * r, 1, 1, 1, 8));
+        }
+      };
+      // hips: iron drum with a brass belt
+      J.pelvis.add(mesh(new THREE.CylinderGeometry(0.13, 0.12, 0.14, 24), iron, 0, -0.02, 0));
+      band(J.pelvis, 0.132, 0.03, 0.016, brass);
+      // waist: exposed piston column
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.16, 16), iron, 0, 0.06, 0));
+      for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5])
+        J.chest.add(mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 8), brass, Math.cos(a) * 0.085, 0.06, Math.sin(a) * 0.085));
+      // boiler torso with copper bands and rivets
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.165, 0.15, 0.32, 36), brass, 0, 0.29, 0));
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.03, 36), copper, 0, 0.45, 0));
+      for (const y of [0.15, 0.44]) band(J.chest, 0.165, y, 0.013);
+      rivetRing(J.chest, 0.166, 0.3, 18);
+      // furnace window (front, low) and pressure gauge (right chest)
+      J.chest.add(mesh(new THREE.TorusGeometry(0.05, 0.012, 10, 32), iron, 0, 0.22, 0.158));
+      J.chest.add(mesh(new THREE.CircleGeometry(0.048, 32), fire, 0, 0.22, 0.155));
+      for (let i = -1; i <= 1; i++) J.chest.add(mesh(new THREE.BoxGeometry(0.008, 0.09, 0.01), iron, i * 0.025, 0.22, 0.163));
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.02, 28), copper, -0.075, 0.37, 0.145).rotateX(Math.PI / 2));
+      J.chest.add(mesh(new THREE.CircleGeometry(0.03, 28), cream, -0.075, 0.37, 0.1565));
+      const needle = mesh(new THREE.BoxGeometry(0.004, 0.026, 0.002), std(0xb3262e, 0.5, 0), -0.075, 0.375, 0.158);
+      needle.rotation.z = -0.7;
+      J.chest.add(needle);
+      // twin smokestacks on the back
+      for (const sx of [1, -1]) {
+        J.chest.add(mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.36, 16), iron, sx * 0.08, 0.5, -0.13));
+        J.chest.add(mesh(new THREE.CylinderGeometry(0.045, 0.032, 0.04, 16), brass, sx * 0.08, 0.69, -0.13));
+      }
+      // neck: small piston with a gear collar
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.09, 14), iron, 0, 0, 0));
+      J.neck.add(gear(0.06, 12, 0.015, brass));
+      // head: riveted brass dome, goggle eyes, mouth grille and a steam whistle
+      J.head.add(mesh(new THREE.CylinderGeometry(0.1, 0.105, 0.14, 32), brass, 0, 0.1, 0));
+      J.head.add(mesh(new THREE.SphereGeometry(0.1, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), brass, 0, 0.17, 0));
+      band(J.head, 0.105, 0.035, 0.01);
+      rivetRing(J.head, 0.104, 0.165, 14);
+      for (const sx of [1, -1]) {
+        J.head.add(mesh(new THREE.TorusGeometry(0.03, 0.01, 10, 28), copper, sx * 0.043, 0.12, 0.1));
+        J.head.add(mesh(new THREE.CircleGeometry(0.027, 24), amber, sx * 0.043, 0.12, 0.1));
+        J.head.add(mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.03, 14), copper, sx * 0.105, 0.11, 0).rotateZ(Math.PI / 2));
+      }
+      J.head.add(mesh(new THREE.BoxGeometry(0.09, 0.006, 0.01), iron, 0, 0.12, 0.1));     // goggle strap
+      for (let i = 0; i < 4; i++) J.head.add(mesh(new THREE.BoxGeometry(0.01, 0.028, 0.01), iron, -0.03 + i * 0.02, 0.06, 0.1));
+      J.head.add(mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.06, 12), copper, 0.04, 0.29, -0.02));
+      J.head.add(ball(0.016, brass, 0.04, 0.325, -0.02, 1, 1, 1, 12));
+      // limbs: iron pistons in brass sleeves, gears on every side joint
+      for (const [s, sx] of SIDES) {
+        J["shoulder" + s].add(ball(0.07, copper, 0, 0, 0, 1, 1, 1, 22));
+        J["shoulder" + s].add(gear(0.065, 12, 0.02, brass).rotateZ(Math.PI / 2).translateY(-sx * 0.07));
+        taper(J["shoulder" + s], D.upperArm, 0.03, 0.028, iron);
+        J["shoulder" + s].add(mesh(new THREE.CylinderGeometry(0.05, 0.045, D.upperArm * 0.55, 20), brass, 0, -D.upperArm * 0.45, 0));
+        band(J["shoulder" + s], 0.05, -D.upperArm * 0.2, 0.008);
+        J["elbow" + s].add(ball(0.045, iron, 0, 0, 0, 1, 1, 1, 18));
+        J["elbow" + s].add(gear(0.04, 10, 0.016, copper).rotateZ(Math.PI / 2).translateY(-sx * 0.045));
+        taper(J["elbow" + s], D.foreArm, 0.026, 0.024, iron);
+        J["elbow" + s].add(mesh(new THREE.CylinderGeometry(0.044, 0.04, D.foreArm * 0.6, 20), brass, 0, -D.foreArm * 0.5, 0));
+        band(J["wrist" + s], 0.042, 0.02, 0.01);
+        claw(J, s, sx, D, { shell: brass, joint: iron, tip: copper, size: 0.088 });
+        J["hip" + s].add(ball(0.065, copper, 0, 0, 0, 1, 1, 1, 20));
+        taper(J["hip" + s], D.thigh, 0.035, 0.032, iron);
+        J["hip" + s].add(mesh(new THREE.CylinderGeometry(0.068, 0.058, D.thigh * 0.62, 22), brass, 0, -D.thigh * 0.42, 0));
+        band(J["hip" + s], 0.066, -D.thigh * 0.15, 0.01);
+        J["knee" + s].add(ball(0.055, iron, 0, 0, 0, 1, 1, 1, 18));
+        J["knee" + s].add(gear(0.05, 12, 0.018, copper).rotateZ(Math.PI / 2).translateY(-sx * 0.055));
+        taper(J["knee" + s], D.shin, 0.032, 0.03, iron);
+        J["knee" + s].add(mesh(new THREE.CylinderGeometry(0.058, 0.066, D.shin * 0.62, 22), brass, 0, -D.shin * 0.55, 0));
+        J["ankle" + s].add(rbox(0.12, 0.08, 0.25, 0.03, iron, 0, -0.035, 0.05));
+        J["ankle" + s].add(ball(0.06, brass, 0, -0.03, 0.15, 1, 0.65, 0.8, 18));
+      }
+    },
+  },
+
   mochi: {
     name: "모찌", desc: "동글동글 마스코트", swatch: "#8fe0c8",
     dims: {
