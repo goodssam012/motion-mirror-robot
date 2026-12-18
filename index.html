@@ -480,41 +480,58 @@ function taper(parent, len, rTop, rBot, mat, seg = 20) {
   parent.add(mesh(new THREE.CylinderGeometry(rTop, rBot, len, seg), mat, 0, -len / 2, 0));
   parent.add(ball(rBot, mat, 0, -len, 0, 1, 1, 1, seg));
 }
-// Claw hand hung on the wrist: a palm block, two fingers on the back of the hand and an opposing thumb
-// on the palm side. Each digit has two hinged segments; setClaw() opens (grip 0) or closes (grip 1) them.
+// Five-finger hand hung on the wrist: a palm block, four fingers (three hinged segments each) and an
+// opposing thumb on the palm side near the index finger. setClaw() opens (grip 0) or makes a fist (grip 1).
 // Rest pose: hand hangs down -Y, palm faces the body (-sx on X), index side toward +Z.
 function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = true }) {
   const w = J["wrist" + s];
-  const palmL = D.hand * 0.45, px = size * 0.5, pz = size * 0.95, t = size * 0.25;
+  const palmL = D.hand * 0.55, px = size * 0.42, pz = size * 0.95;
   const box = (bw, bh, bd, mat, x, y, z) => round
     ? rbox(bw, bh, bd, Math.min(bw, bh, bd) * 0.3, mat, x, y, z)
     : mesh(new THREE.BoxGeometry(bw, bh, bd), mat, x, y, z);
-  w.add(box(px, palmL, pz, shell, 0, -palmL / 2 - 0.012, 0));
-  const baseY = -palmL - 0.012, len = D.hand * 0.95;
+  w.add(box(px, palmL, pz, shell, 0, -palmL / 2 - 0.01, 0));
+  const baseY = -palmL - 0.01, len = D.hand * 0.78;
+  const fw = pz * 0.22, ft = px * 0.62;              // finger width (Z) and thickness (X)
   const digits = [];
-  const add = (side, z, l, width) => {
-    const h1 = node(w, side * sx * px * 0.5, baseY, z);
-    h1.add(ball(t * 0.6, joint, 0, 0, 0, 1, 1, 1, 12));
-    h1.add(box(t, l * 0.55, width, shell, 0, -l * 0.275, 0));
-    const h2 = node(h1, 0, -l * 0.55, 0);
-    h2.add(ball(t * 0.52, joint, 0, 0, 0, 1, 1, 1, 12));
-    h2.add(box(t * 0.85, l * 0.45, width * 0.9, tip, 0, -l * 0.225, 0));
-    digits.push({ h1, h2, k: -side * sx, thumb: side < 0 });   // k: rotation sign that curls toward the palm
+  // a chain of hinged segments hanging down -Y from `base`
+  const chain = (base, l, parts, width) => {
+    const nodes = [];
+    let parent = base;
+    parts.forEach((p, i) => {
+      const h = i === 0 ? parent : node(parent, 0, -l * parts[i - 1], 0);
+      h.add(ball(ft * (0.55 - i * 0.05), joint, 0, 0, 0, 1, 1, 1, 10));
+      h.add(box(ft * (1 - i * 0.08), l * p * 0.98, width * (1 - i * 0.06), i === parts.length - 1 ? tip : shell, 0, -l * p / 2, 0));
+      nodes.push(h);
+      parent = h;
+    });
+    return nodes;
   };
-  add(1, pz * 0.25, len, pz * 0.42);
-  add(1, -pz * 0.25, len, pz * 0.42);
-  add(-1, 0, len * 0.82, pz * 0.48);
+  // index → pinky along the palm edge, slightly fanned
+  [[0.375, 0.92], [0.125, 1], [-0.125, 0.95], [-0.375, 0.78]].forEach(([zf, lf], i) => {
+    const base = node(w, 0, baseY, pz * zf);
+    digits.push({ nodes: chain(base, len * lf, [0.45, 0.3, 0.25], fw), sx, spread: zf, base });
+  });
+  // thumb: starts on the palm face near the index side, points down and forward
+  const tBase = node(w, -sx * px * 0.35, -palmL * 0.35, pz * 0.42);
+  digits.push({ nodes: chain(tBase, len * 0.72, [0.55, 0.45], fw * 1.1), sx, thumb: true, base: tBase });
   J["claw" + s] = digits;
   setClaw(digits, 0.2);
 }
 function setClaw(digits, g) {
   if (!digits) return;
+  const L = THREE.MathUtils.lerp;
   for (const d of digits) {
-    // open: digits flare apart; closed: hooked tips meet in the middle like a pincer
-    const a1 = THREE.MathUtils.lerp(-0.5, 0.05, g);
-    const a2 = THREE.MathUtils.lerp(0.08, 0.5, g);
-    d.h1.rotation.z = d.k * a1;
-    d.h2.rotation.z = d.k * a2;
+    const [h1, h2, h3] = d.nodes;
+    if (d.thumb) {
+      // open: thumb swings out to the index side; fist: folds across the palm over the fingers
+      d.base.rotation.set(L(-0.45, 0.35, g), 0, -d.sx * L(0.1, 0.75, g));
+      h2.rotation.z = -d.sx * L(0.05, 0.7, g);
+      continue;
+    }
+    d.base.rotation.x = -d.spread * L(0.45, 0.05, g);        // fingers fan out when open
+    h1.rotation.z = -d.sx * L(-0.08, 1.45, g);                // curl toward the palm (-sx)
+    h2.rotation.z = -d.sx * L(0.04, 1.55, g);
+    h3.rotation.z = -d.sx * L(0.03, 1.1, g);
   }
 }
 
@@ -572,6 +589,7 @@ const ROBOTS = {
 
   phantom: {
     name: "팬텀", desc: "스텔스 각진 장갑", swatch: "#a7aebb",
+    emblem: { x: 0.065, y: 0.37, w: 0.06 },
     dims: {
       hipH: 1.0, chestY: 0.13, neckY: 0.46, headY: 0.05,
       shoulderX: 0.23, shoulderY: 0.34, upperArm: 0.3, foreArm: 0.28, hand: 0.11,
@@ -671,6 +689,7 @@ const ROBOTS = {
 
   guardian: {
     name: "가디언", desc: "거대 메카 스타일", swatch: "#24345a",
+    emblem: { x: 0.11, y: 0.37 },
     dims: {
       hipH: 1.02, chestY: 0.14, neckY: 0.5, headY: 0.05,
       shoulderX: 0.3, shoulderY: 0.36, upperArm: 0.3, foreArm: 0.28, hand: 0.12,
@@ -731,6 +750,7 @@ const ROBOTS = {
 
   striker: {
     name: "스트라이커", desc: "파워드 아머 수트", swatch: "#b8734a",
+    emblem: { x: 0.1, y: 0.345, w: 0.07 },
     dims: {
       hipH: 0.97, chestY: 0.12, neckY: 0.44, headY: 0.05,
       shoulderX: 0.21, shoulderY: 0.33, upperArm: 0.29, foreArm: 0.26, hand: 0.11,
@@ -818,6 +838,7 @@ const ROBOTS = {
 
   retro: {
     name: "레트로", desc: "양철 장난감 로봇", swatch: "#c8352e",
+    emblem: { x: 0.1, y: 0.415, w: 0.06 },
     dims: {
       hipH: 0.95, chestY: 0.12, neckY: 0.46, headY: 0.04,
       shoulderX: 0.24, shoulderY: 0.34, upperArm: 0.28, foreArm: 0.26, hand: 0.1,
@@ -872,53 +893,67 @@ const ROBOTS = {
     },
   },
 
-  crystal: {
-    name: "크리스탈", desc: "투명 유리 · 빛나는 골격", swatch: "#9fe8ff",
+  cosmo: {
+    name: "코스모", desc: "우주복 · 금빛 헬멧 바이저", swatch: "#e9edf3",
+    emblem: { x: 0.1, y: 0.37, w: 0.075 },
     dims: {
-      hipH: 0.98, chestY: 0.12, neckY: 0.44, headY: 0.06,
-      shoulderX: 0.2, shoulderY: 0.34, upperArm: 0.29, foreArm: 0.27, hand: 0.1,
-      hipX: 0.095, hipY: -0.06, thigh: 0.45, shin: 0.44,
-      footDrop: 0.068, toeZ: 0.17, heelZ: 0.06,
+      hipH: 0.96, chestY: 0.12, neckY: 0.44, headY: 0.05,
+      shoulderX: 0.21, shoulderY: 0.34, upperArm: 0.28, foreArm: 0.26, hand: 0.1,
+      hipX: 0.1, hipY: -0.06, thigh: 0.44, shin: 0.42,
+      footDrop: 0.075, toeZ: 0.18, heelZ: 0.07,
     },
     dress(J, D) {
-      const glassM = phys({ color: 0xe8fbff, roughness: 0.06, metalness: 0, transmission: 1, thickness: 0.06, ior: 1.45, clearcoat: 1, clearcoatRoughness: 0.03 });
-      const bone = new THREE.MeshStandardMaterial({ color: 0x0b2a33, emissive: 0x3fd8ff, emissiveIntensity: 1.4, roughness: 0.3 });
-      const heart = new THREE.MeshStandardMaterial({ color: 0x2a0b33, emissive: 0xff5fd2, emissiveIntensity: 1.6, roughness: 0.3 });
-      const facet = (r, detail = 0) => new THREE.IcosahedronGeometry(r, detail);
-      // glowing bone inside a glass limb
-      const limb = (parent, len, rTop, rBot) => {
-        parent.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, len, 8), bone, 0, -len / 2, 0));
-        taper(parent, len, rTop, rBot, glassM);
-      };
-      J.pelvis.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.2, 8), bone, 0, -0.02, 0).rotateZ(Math.PI / 2));
-      J.pelvis.add(ball(0.12, glassM, 0, -0.02, 0, 1.15, 0.6, 0.75, 32));
-      J.chest.add(mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.42, 8), bone, 0, 0.2, 0));   // spine
-      for (const y of [0.2, 0.26, 0.32]) J.chest.add(mesh(new THREE.TorusGeometry(0.1, 0.006, 8, 32, Math.PI), bone, 0, y, 0).rotateX(-Math.PI / 2).rotateZ(Math.PI));
-      J.chest.add(mesh(facet(0.04), heart, 0, 0.29, 0.03));
-      const torso = mesh(facet(0.21, 1), glassM, 0, 0.26, 0);
-      torso.scale.set(0.95, 0.85, 0.6);
-      J.chest.add(torso);
-      J.neck.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.1, 8), bone));
-      J.neck.add(mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.1, 16), glassM));
-      J.head.add(mesh(facet(0.045, 0), bone, 0, 0.11, 0));
-      const head = mesh(facet(0.11, 1), glassM, 0, 0.12, 0);
-      head.scale.set(0.9, 1.05, 0.95);
-      J.head.add(head);
-      for (const sx of [1, -1]) J.head.add(ball(0.012, bone, sx * 0.04, 0.13, 0.095, 1, 1, 1, 10));
+      const suit = std(0xeef0f2, 0.88, 0);                         // matte suit fabric
+      const shell = phys({ color: 0xf6f7f9, roughness: 0.25, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08 });
+      const metal = std(0xaab2bc, 0.28, 0.9);
+      const orange = std(0xff6a1a, 0.55, 0);
+      const blue = std(0x1f4fbf, 0.5, 0.1);
+      const boot = std(0x4a5058, 0.7, 0.2);
+      const visor = phys({ color: 0xe8b450, roughness: 0.2, metalness: 0.85, emissive: 0x6a4210, emissiveIntensity: 0.6, clearcoat: 1, clearcoatRoughness: 0.03 });
+      const ring = (parent, r, y = 0, tube = 0.012) =>
+        parent.add(mesh(new THREE.TorusGeometry(r, tube, 10, 36), metal, 0, y, 0).rotateX(Math.PI / 2));
+      const stripe = (parent, r, y, mat = orange) =>
+        parent.add(mesh(new THREE.CylinderGeometry(r, r, 0.03, 24, 1, true), mat, 0, y, 0));
+      // hips and waist
+      J.pelvis.add(ball(0.15, suit, 0, -0.03, 0, 1.05, 0.62, 0.8, 32));
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.16, 28), suit, 0, 0.06, 0));
+      ring(J.chest, 0.142, -0.01, 0.014);                            // waist bearing
+      // puffy torso with a chest control unit (kept low so the badge has room)
+      J.chest.add(rbox(0.4, 0.32, 0.26, 0.11, suit, 0, 0.29, 0));
+      J.chest.add(rbox(0.17, 0.08, 0.06, 0.02, shell, 0, 0.21, 0.13));
+      [[-0.05, 0xff4040], [0, 0x40ff80], [0.05, 0x40a0ff]].forEach(([x, c]) =>
+        J.chest.add(ball(0.011, glow(c, 1.6), x, 0.225, 0.162, 1, 1, 0.5, 12)));
+      J.chest.add(rbox(0.11, 0.018, 0.01, 0.004, blue, 0, 0.192, 0.162));
+      // life-support backpack
+      J.chest.add(rbox(0.34, 0.38, 0.15, 0.04, shell, 0, 0.3, -0.2));
+      for (const sx of [1, -1]) J.chest.add(mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.3, 14), metal, sx * 0.12, 0.3, -0.28));
+      // neck collar and helmet
+      ring(J.neck, 0.105, -0.02, 0.022);
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.08, 20), suit, 0, 0.0, 0));
+      J.head.add(ball(0.15, shell, 0, 0.11, 0, 1, 1.02, 1, 40));
+      J.head.add(visorShell(0.153, visor, 0.11, 1.9, 1.05, -0.05));
+      for (const sx of [1, -1]) {
+        J.head.add(mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.03, 16), metal, sx * 0.14, 0.12, 0).rotateZ(Math.PI / 2));
+        J.head.add(ball(0.013, glow(0xfff2c0, 2), sx * 0.085, 0.215, 0.07, 1, 1, 1, 10));
+      }
+      // limbs: thick fabric with metal bearings at every joint and orange mission stripes
       for (const [s, sx] of SIDES) {
-        J["shoulder" + s].add(mesh(facet(0.06), glassM, sx * 0.01, 0.01, 0));
-        J["shoulder" + s].add(ball(0.02, bone, 0, 0, 0, 1, 1, 1, 12));
-        limb(J["shoulder" + s], D.upperArm, 0.042, 0.036);
-        J["elbow" + s].add(ball(0.018, bone, 0, 0, 0, 1, 1, 1, 12));
-        limb(J["elbow" + s], D.foreArm, 0.037, 0.03);
-        J["wrist" + s].add(ball(0.015, bone, 0, 0, 0, 1, 1, 1, 12));
-        claw(J, s, sx, D, { shell: glassM, joint: bone, tip: bone, size: 0.085 });
-        J["hip" + s].add(ball(0.024, bone, 0, 0, 0, 1, 1, 1, 12));
-        limb(J["hip" + s], D.thigh, 0.062, 0.047);
-        J["knee" + s].add(ball(0.022, bone, 0, 0, 0, 1, 1, 1, 12));
-        limb(J["knee" + s], D.shin, 0.048, 0.035);
-        J["ankle" + s].add(ball(0.018, bone, 0, 0, 0, 1, 1, 1, 12));
-        J["ankle" + s].add(rbox(0.09, 0.055, 0.22, 0.026, glassM, 0, -0.038, 0.05));
+        J["shoulder" + s].add(ball(0.075, suit, 0, 0, 0, 1, 1, 1, 24));
+        ring(J["shoulder" + s], 0.062, -0.04);
+        taper(J["shoulder" + s], D.upperArm, 0.058, 0.052, suit);
+        stripe(J["shoulder" + s], 0.06, -D.upperArm * 0.45);
+        J["elbow" + s].add(ball(0.055, suit, 0, 0, 0, 1, 1, 1, 18));
+        taper(J["elbow" + s], D.foreArm, 0.053, 0.046, suit);
+        ring(J["wrist" + s], 0.05, 0.01, 0.014);
+        claw(J, s, sx, D, { shell: suit, joint: metal, tip: blue, size: 0.09 });
+        J["hip" + s].add(ball(0.085, suit, 0, 0, 0, 1, 1, 1, 24));
+        taper(J["hip" + s], D.thigh, 0.08, 0.068, suit);
+        stripe(J["hip" + s], 0.08, -D.thigh * 0.35, blue);
+        J["knee" + s].add(ball(0.07, suit, 0, 0, 0, 1, 1, 1, 18));
+        taper(J["knee" + s], D.shin, 0.068, 0.062, suit);
+        ring(J["ankle" + s], 0.066, 0.03, 0.014);
+        J["ankle" + s].add(rbox(0.13, 0.09, 0.26, 0.035, boot, 0, -0.035, 0.05));
+        J["ankle" + s].add(rbox(0.135, 0.03, 0.265, 0.012, orange, 0, -0.065, 0.05));
       }
     },
   },
@@ -1038,6 +1073,74 @@ const ROBOTS = {
 
 const DEFAULT_ROBOT = "aether";
 
+
+/* ---------- Taegeuk badge on every robot's left chest ---------- */
+// A small Taegukgi patch drawn once on a canvas. It is placed by casting a ray at the front of the
+// chest armour, so it sits on whatever surface each robot has there. Robots may override the spot
+// with `emblem: { x, y, w }` (chest-local metres; x > 0 is the robot's own left).
+let taegeukTex = null;
+function taegeukTexture() {
+  if (taegeukTex) return taegeukTex;
+  const W = 300, H = 200, c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#ffffff"; g.fillRect(0, 0, W, H);
+  g.strokeStyle = "#c9ced6"; g.lineWidth = 6; g.strokeRect(3, 3, W - 6, H - 6);
+  const R = H / 4, ang = Math.atan2(H, W);
+  g.save();
+  g.translate(W / 2, H / 2); g.rotate(ang);
+  const RED = "#cd2e3a", BLUE = "#0047a0";
+  g.fillStyle = RED; g.beginPath(); g.arc(0, 0, R, Math.PI, 0); g.fill();               // upper half
+  g.fillStyle = BLUE; g.beginPath(); g.arc(0, 0, R, 0, Math.PI); g.fill();              // lower half
+  g.fillStyle = RED; g.beginPath(); g.arc(-R / 2, 0, R / 2, 0, Math.PI * 2); g.fill();  // swirl heads
+  g.fillStyle = BLUE; g.beginPath(); g.arc(R / 2, 0, R / 2, 0, Math.PI * 2); g.fill();
+  g.restore();
+  // trigrams (건 ☰ top-left, 감 ☵ top-right, 리 ☲ bottom-left, 곤 ☷ bottom-right), bars across the diagonals
+  const bar = R / 6, gap = R / 12, len = R, dist = R * 1.5 + bar * 1.5 + gap;
+  const tri = (dx, dy, lines) => {
+    g.save();
+    g.translate(W / 2 + dx * dist * Math.cos(ang), H / 2 + dy * dist * Math.sin(ang));
+    g.rotate(Math.atan2(dy * Math.sin(ang), dx * Math.cos(ang)) + Math.PI / 2);
+    g.fillStyle = "#000000";
+    lines.forEach((solid, i) => {
+      const y = (i - 1) * (bar + gap) - bar / 2;
+      if (solid) g.fillRect(-len / 2, y, len, bar);
+      else { g.fillRect(-len / 2, y, len / 2 - gap / 2, bar); g.fillRect(gap / 2, y, len / 2 - gap / 2, bar); }
+    });
+    g.restore();
+  };
+  tri(-1, -1, [1, 1, 1]);
+  tri(1, -1, [0, 1, 0]);
+  tri(-1, 1, [1, 0, 1]);
+  tri(1, 1, [0, 0, 0]);
+  taegeukTex = new THREE.CanvasTexture(c);
+  taegeukTex.colorSpace = THREE.SRGBColorSpace;
+  taegeukTex.anisotropy = 8;
+  return taegeukTex;
+}
+function addEmblem(root, J, D, opt = {}) {
+  const x = opt.x ?? D.shoulderX * 0.45, y = opt.y ?? D.shoulderY * 0.8, w = opt.w ?? 0.075;
+  root.updateMatrixWorld(true);
+  const joints = new Set(Object.values(J));
+  const targets = J.chest.children.filter((o) => !joints.has(o));
+  const chestW = J.chest.getWorldPosition(new THREE.Vector3());
+  const ray = new THREE.Raycaster(new THREE.Vector3(chestW.x + x, chestW.y + y, chestW.z + 1), new THREE.Vector3(0, 0, -1));
+  const hit = ray.intersectObjects(targets, true).find((h) => h.object.material?.side !== THREE.BackSide);
+  const n = hit?.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : new THREE.Vector3(0, 0, 1);
+  if (n.z < 0.3) n.set(0, 0, 1);
+  const p = hit ? hit.point.clone().sub(chestW) : new THREE.Vector3(x, y, 0.15);
+  const mat = new THREE.MeshStandardMaterial({
+    map: taegeukTexture(), roughness: 0.55, metalness: 0,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  });
+  const badge = mesh(new THREE.PlaneGeometry(w, w * 2 / 3), mat);
+  badge.position.copy(p.add(n.clone().multiplyScalar(0.004)));
+  // face along the surface normal but keep the badge upright (no roll on slanted armour)
+  const bx = new THREE.Vector3(0, 1, 0).cross(n).normalize(), by = n.clone().cross(bx);
+  badge.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(bx, by, n));
+  badge.castShadow = false;
+  J.chest.add(badge);
+}
 function buildRobot(id) {
   const style = ROBOTS[id] || ROBOTS[DEFAULT_ROBOT];
   const D = style.dims;
@@ -1059,6 +1162,7 @@ function buildRobot(id) {
     J["heel" + s] = node(J["ankle" + s], 0, -D.footDrop, -D.heelZ);
   }
   style.dress(J, D);
+  addEmblem(root, J, D, style.emblem);
   style.post?.(root);
   const shadows = style.shadows !== false;
   root.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = shadows; } });
@@ -1946,7 +2050,7 @@ function frame() {
   // claw fingers: live grip, recorded grip during playback, otherwise relaxed
   const gripSrc = player.clip ? player.grip : tracking ? gripLive : null;
   for (const s of ["L", "R"]) {
-    const g = gripSrc && gripSrc[s] >= 0 ? gripSrc[s] : REST_GRIP;
+    const g = window.__gripOverride ?? (gripSrc && gripSrc[s] >= 0 ? gripSrc[s] : REST_GRIP);
     gripNow[s] += (g - gripNow[s]) * 0.3;
     setClaw(J["claw" + s], gripNow[s]);
   }
@@ -2203,6 +2307,7 @@ if (location.hash === "#debug") {
   window.__heights = () => { root.updateMatrixWorld(true); const y = (n) => +J[n].getWorldPosition(new THREE.Vector3()).y.toFixed(3); return { pelvis: y("pelvis"), foot: Math.min(y("toeL"), y("heelL"), y("toeR"), y("heelR")) }; };
   window.__lookAt = (joint, dist = 0.45, dir = [0.25, 0.12, 1]) => {   // move the camera close to a joint
     const p = J[joint].getWorldPosition(new THREE.Vector3());
+    controls.minDistance = Math.min(controls.minDistance, dist * 0.9);
     controls.target.copy(p);
     camera.position.copy(p).add(new THREE.Vector3(...dir).normalize().multiplyScalar(dist));
   };
