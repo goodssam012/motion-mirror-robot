@@ -816,6 +816,224 @@ const ROBOTS = {
     },
   },
 
+  retro: {
+    name: "레트로", desc: "양철 장난감 로봇", swatch: "#c8352e",
+    dims: {
+      hipH: 0.95, chestY: 0.12, neckY: 0.46, headY: 0.04,
+      shoulderX: 0.24, shoulderY: 0.34, upperArm: 0.28, foreArm: 0.26, hand: 0.1,
+      hipX: 0.1, hipY: -0.07, thigh: 0.42, shin: 0.42,
+      footDrop: 0.08, toeZ: 0.18, heelZ: 0.08,
+    },
+    dress(J, D) {
+      const tin = std(0xc8352e, 0.35, 0.55), cream = std(0xf0e4c6, 0.45, 0.3);
+      const silver = std(0xc9ced4, 0.22, 0.95), black = std(0x1d1f22, 0.5, 0.4);
+      const eye = glow(0xffd25a, 1.8), dial = glow(0x7ee0a0, 1.2);
+      // ribbed accordion limb: plain tube with chrome rings
+      const ribs = (parent, len, r) => {
+        parent.add(mesh(new THREE.CylinderGeometry(r * 0.85, r * 0.85, len, 16), silver, 0, -len / 2, 0));
+        for (let i = 1; i <= 5; i++) parent.add(mesh(new THREE.TorusGeometry(r, r * 0.22, 8, 20), silver, 0, (-len * i) / 6, 0).rotateX(Math.PI / 2));
+      };
+      const rivets = (parent, pts, r = 0.009) => pts.forEach(([x, y, z]) => parent.add(ball(r, silver, x, y, z, 1, 1, 1, 10)));
+      J.pelvis.add(mesh(new THREE.BoxGeometry(0.28, 0.14, 0.18), cream, 0, -0.02, 0));
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.14, 16), silver, 0, 0.05, 0));
+      J.chest.add(mesh(new THREE.BoxGeometry(0.38, 0.32, 0.22), tin, 0, 0.29, 0));
+      J.chest.add(mesh(new THREE.BoxGeometry(0.28, 0.18, 0.02), cream, 0, 0.29, 0.115));
+      for (const [x, c] of [[-0.07, dial], [0.07, eye]]) {
+        J.chest.add(mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.012, 24), black, x, 0.31, 0.128).rotateX(Math.PI / 2));
+        J.chest.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.006, 24), c, x, 0.31, 0.135).rotateX(Math.PI / 2));
+      }
+      for (let i = 0; i < 4; i++) J.chest.add(mesh(new THREE.BoxGeometry(0.03, 0.02, 0.01), black, -0.075 + i * 0.05, 0.235, 0.13));
+      rivets(J.chest, [[-0.17, 0.43, 0.112], [0.17, 0.43, 0.112], [-0.17, 0.15, 0.112], [0.17, 0.15, 0.112]]);
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.08, 16), silver));
+      // square head, round eyes, mouth grille, ear bolts, antenna
+      J.head.add(mesh(new THREE.BoxGeometry(0.22, 0.19, 0.19), tin, 0, 0.1, 0));
+      J.head.add(mesh(new THREE.BoxGeometry(0.18, 0.12, 0.01), cream, 0, 0.11, 0.096));
+      for (const sx of [1, -1]) {
+        J.head.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.015, 24), black, sx * 0.048, 0.13, 0.1).rotateX(Math.PI / 2));
+        J.head.add(mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.006, 20), eye, sx * 0.048, 0.13, 0.108).rotateX(Math.PI / 2));
+        J.head.add(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.03, 16), silver, sx * 0.12, 0.1, 0).rotateZ(Math.PI / 2));
+      }
+      for (let i = 0; i < 5; i++) J.head.add(mesh(new THREE.BoxGeometry(0.008, 0.026, 0.006), black, -0.04 + i * 0.02, 0.07, 0.103));
+      J.head.add(mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.12, 8), silver, 0, 0.25, 0));
+      J.head.add(ball(0.02, eye, 0, 0.32, 0, 1, 1, 1, 14));
+      for (const [s, sx] of SIDES) {
+        J["shoulder" + s].add(ball(0.06, tin, sx * 0.01, 0, 0, 1, 1, 1, 18));
+        ribs(J["shoulder" + s], D.upperArm, 0.04);
+        J["elbow" + s].add(ball(0.048, tin, 0, 0, 0, 1, 1, 1, 16));
+        J["elbow" + s].add(mesh(new THREE.CylinderGeometry(0.052, 0.046, D.foreArm * 0.8, 16), tin, 0, -D.foreArm / 2, 0));
+        claw(J, s, sx, D, { shell: silver, joint: black, tip: tin, size: 0.09, round: false });
+        J["hip" + s].add(ball(0.055, silver, 0, 0, 0, 1, 1, 1, 16));
+        ribs(J["hip" + s], D.thigh, 0.05);
+        J["knee" + s].add(ball(0.055, tin, 0, 0, 0, 1, 1, 1, 16));
+        J["knee" + s].add(mesh(new THREE.CylinderGeometry(0.06, 0.07, D.shin * 0.85, 16), tin, 0, -D.shin / 2, 0));
+        J["ankle" + s].add(mesh(new THREE.BoxGeometry(0.13, 0.08, 0.28), black, 0, -0.045, 0.05));
+        J["ankle" + s].add(mesh(new THREE.BoxGeometry(0.135, 0.02, 0.285), tin, 0, -0.005, 0.05));
+      }
+    },
+  },
+
+  crystal: {
+    name: "크리스탈", desc: "투명 유리 · 빛나는 골격", swatch: "#9fe8ff",
+    dims: {
+      hipH: 0.98, chestY: 0.12, neckY: 0.44, headY: 0.06,
+      shoulderX: 0.2, shoulderY: 0.34, upperArm: 0.29, foreArm: 0.27, hand: 0.1,
+      hipX: 0.095, hipY: -0.06, thigh: 0.45, shin: 0.44,
+      footDrop: 0.068, toeZ: 0.17, heelZ: 0.06,
+    },
+    dress(J, D) {
+      const glassM = phys({ color: 0xe8fbff, roughness: 0.06, metalness: 0, transmission: 1, thickness: 0.06, ior: 1.45, clearcoat: 1, clearcoatRoughness: 0.03 });
+      const bone = new THREE.MeshStandardMaterial({ color: 0x0b2a33, emissive: 0x3fd8ff, emissiveIntensity: 1.4, roughness: 0.3 });
+      const heart = new THREE.MeshStandardMaterial({ color: 0x2a0b33, emissive: 0xff5fd2, emissiveIntensity: 1.6, roughness: 0.3 });
+      const facet = (r, detail = 0) => new THREE.IcosahedronGeometry(r, detail);
+      // glowing bone inside a glass limb
+      const limb = (parent, len, rTop, rBot) => {
+        parent.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, len, 8), bone, 0, -len / 2, 0));
+        taper(parent, len, rTop, rBot, glassM);
+      };
+      J.pelvis.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.2, 8), bone, 0, -0.02, 0).rotateZ(Math.PI / 2));
+      J.pelvis.add(ball(0.12, glassM, 0, -0.02, 0, 1.15, 0.6, 0.75, 32));
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.42, 8), bone, 0, 0.2, 0));   // spine
+      for (const y of [0.2, 0.26, 0.32]) J.chest.add(mesh(new THREE.TorusGeometry(0.1, 0.006, 8, 32, Math.PI), bone, 0, y, 0).rotateX(-Math.PI / 2).rotateZ(Math.PI));
+      J.chest.add(mesh(facet(0.04), heart, 0, 0.29, 0.03));
+      const torso = mesh(facet(0.21, 1), glassM, 0, 0.26, 0);
+      torso.scale.set(0.95, 0.85, 0.6);
+      J.chest.add(torso);
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.1, 8), bone));
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.1, 16), glassM));
+      J.head.add(mesh(facet(0.045, 0), bone, 0, 0.11, 0));
+      const head = mesh(facet(0.11, 1), glassM, 0, 0.12, 0);
+      head.scale.set(0.9, 1.05, 0.95);
+      J.head.add(head);
+      for (const sx of [1, -1]) J.head.add(ball(0.012, bone, sx * 0.04, 0.13, 0.095, 1, 1, 1, 10));
+      for (const [s, sx] of SIDES) {
+        J["shoulder" + s].add(mesh(facet(0.06), glassM, sx * 0.01, 0.01, 0));
+        J["shoulder" + s].add(ball(0.02, bone, 0, 0, 0, 1, 1, 1, 12));
+        limb(J["shoulder" + s], D.upperArm, 0.042, 0.036);
+        J["elbow" + s].add(ball(0.018, bone, 0, 0, 0, 1, 1, 1, 12));
+        limb(J["elbow" + s], D.foreArm, 0.037, 0.03);
+        J["wrist" + s].add(ball(0.015, bone, 0, 0, 0, 1, 1, 1, 12));
+        claw(J, s, sx, D, { shell: glassM, joint: bone, tip: bone, size: 0.085 });
+        J["hip" + s].add(ball(0.024, bone, 0, 0, 0, 1, 1, 1, 12));
+        limb(J["hip" + s], D.thigh, 0.062, 0.047);
+        J["knee" + s].add(ball(0.022, bone, 0, 0, 0, 1, 1, 1, 12));
+        limb(J["knee" + s], D.shin, 0.048, 0.035);
+        J["ankle" + s].add(ball(0.018, bone, 0, 0, 0, 1, 1, 1, 12));
+        J["ankle" + s].add(rbox(0.09, 0.055, 0.22, 0.026, glassM, 0, -0.038, 0.05));
+      }
+    },
+  },
+
+  samurai: {
+    name: "무사", desc: "옻칠 갑옷 · 붉은 매듭", swatch: "#b3262e",
+    dims: {
+      hipH: 0.98, chestY: 0.13, neckY: 0.46, headY: 0.05,
+      shoulderX: 0.23, shoulderY: 0.34, upperArm: 0.29, foreArm: 0.27, hand: 0.1,
+      hipX: 0.1, hipY: -0.06, thigh: 0.45, shin: 0.44,
+      footDrop: 0.075, toeZ: 0.18, heelZ: 0.07,
+    },
+    dress(J, D) {
+      const lacquer = std(0x1b1e27, 0.28, 0.35), red = std(0xb3262e, 0.5, 0.1);
+      const gold = std(0xc9a24a, 0.3, 0.9), under = std(0x2c2f36, 0.7, 0.2);
+      const eye = glow(0xff4a3a, 2.0);
+      const plate = (w, h, d, mat, x, y, z) => mesh(new THREE.BoxGeometry(w, h, d), mat, x, y, z);
+      // layered lames tied with red cord
+      const lames = (parent, n, w, h, d, x, y, z, rotZ = 0, rotX = 0) => {
+        for (let i = 0; i < n; i++) {
+          const yy = y - i * h * 0.85;
+          parent.add(plate(w, h, d, lacquer, x, yy, z).rotateZ(rotZ).rotateX(rotX));
+          parent.add(plate(w * 1.01, h * 0.14, d * 1.05, red, x, yy - h * 0.42, z).rotateZ(rotZ).rotateX(rotX));
+        }
+      };
+      J.pelvis.add(plate(0.28, 0.13, 0.18, under, 0, -0.02, 0));
+      // skirt panels front, back and sides
+      for (const [x, z, ry] of [[0, 0.1, 0], [0, -0.1, 0], [0.13, 0, Math.PI / 2], [-0.13, 0, Math.PI / 2]]) {
+        const g = new THREE.Group();
+        g.position.set(x, -0.04, z);
+        g.rotation.y = ry;
+        lames(g, 3, 0.13, 0.055, 0.02, 0, 0, 0, 0, z > 0 ? -0.12 : z < 0 ? 0.12 : 0);
+        J.pelvis.add(g);
+      }
+      J.chest.add(mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.15, 16), under, 0, 0.05, 0));
+      J.chest.add(plate(0.36, 0.26, 0.22, lacquer, 0, 0.3, 0));
+      for (let i = 0; i < 4; i++) J.chest.add(plate(0.362, 0.012, 0.222, red, 0, 0.2 + i * 0.06, 0));
+      J.chest.add(plate(0.1, 0.06, 0.02, gold, 0, 0.36, 0.115));
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.08, 16), under));
+      // helmet: dome, flared neck guard, crescent crest, masked face with glowing slit
+      const dome = mesh(new THREE.SphereGeometry(0.11, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2), lacquer, 0, 0.13, 0);
+      J.head.add(dome);
+      J.head.add(mesh(new THREE.TorusGeometry(0.112, 0.008, 8, 32), gold, 0, 0.13, 0).rotateX(Math.PI / 2));
+      const guardMat = std(0x1b1e27, 0.28, 0.35, { side: THREE.DoubleSide });
+      for (let i = 0; i < 3; i++) {
+        J.head.add(mesh(new THREE.CylinderGeometry(0.115 + i * 0.022, 0.135 + i * 0.022, 0.035, 28, 1, true, Math.PI * 0.32, Math.PI * 1.36), guardMat, 0, 0.11 - i * 0.03, 0));
+        J.head.add(mesh(new THREE.CylinderGeometry(0.136 + i * 0.022, 0.138 + i * 0.022, 0.006, 28, 1, true, Math.PI * 0.32, Math.PI * 1.36), red, 0, 0.092 - i * 0.03, 0));
+      }
+      J.head.add(mesh(new THREE.TorusGeometry(0.085, 0.009, 8, 32, Math.PI * 0.75), gold, 0, 0.27, 0.06).rotateZ(Math.PI * 0.125));
+      J.head.add(plate(0.15, 0.11, 0.05, lacquer, 0, 0.07, 0.075));
+      J.head.add(plate(0.11, 0.014, 0.01, eye, 0, 0.1, 0.101));
+      for (let i = 0; i < 3; i++) J.head.add(plate(0.09 - i * 0.02, 0.008, 0.01, gold, 0, 0.055 - i * 0.015, 0.101));
+      for (const [s, sx] of SIDES) {
+        // large shoulder guards made of tied lames
+        lames(J["shoulder" + s], 4, 0.17, 0.05, 0.2, sx * 0.07, 0.04, 0, sx * 0.32);
+        segment(J["shoulder" + s], D.upperArm, 0.042, under, under);
+        J["elbow" + s].add(ball(0.045, lacquer, 0, 0, 0, 1, 1, 1, 16));
+        J["elbow" + s].add(mesh(new THREE.CylinderGeometry(0.05, 0.042, D.foreArm * 0.8, 6), lacquer, 0, -D.foreArm / 2, 0));
+        for (let i = 0; i < 3; i++) J["elbow" + s].add(mesh(new THREE.CylinderGeometry(0.0505, 0.05, 0.008, 6), red, 0, -D.foreArm * (0.25 + i * 0.22), 0));
+        claw(J, s, sx, D, { shell: lacquer, joint: gold, tip: red, size: 0.09, round: false });
+        segment(J["hip" + s], D.thigh, 0.06, under, under);
+        J["knee" + s].add(ball(0.055, gold, 0, 0, 0.02, 1, 1, 0.7, 16));
+        J["knee" + s].add(mesh(new THREE.CylinderGeometry(0.06, 0.05, D.shin * 0.85, 6), lacquer, 0, -D.shin / 2, 0));
+        for (let i = 0; i < 3; i++) J["knee" + s].add(mesh(new THREE.CylinderGeometry(0.0605, 0.06, 0.008, 6), red, 0, -D.shin * (0.2 + i * 0.25), 0));
+        J["ankle" + s].add(plate(0.11, 0.06, 0.26, under, 0, -0.045, 0.05));
+        J["ankle" + s].add(plate(0.112, 0.014, 0.262, red, 0, -0.012, 0.05));
+      }
+    },
+  },
+
+  mochi: {
+    name: "모찌", desc: "동글동글 마스코트", swatch: "#8fe0c8",
+    dims: {
+      hipH: 0.54, focusY: 0.74, chestY: 0.1, neckY: 0.3, headY: 0.03,
+      shoulderX: 0.18, shoulderY: 0.22, upperArm: 0.17, foreArm: 0.16, hand: 0.08,
+      hipX: 0.09, hipY: -0.05, thigh: 0.23, shin: 0.22,
+      footDrop: 0.07, toeZ: 0.15, heelZ: 0.07,
+    },
+    dress(J, D) {
+      const body = phys({ color: 0xf6f7f2, roughness: 0.35, clearcoat: 0.8, clearcoatRoughness: 0.15 });
+      const mint = phys({ color: 0x8fe0c8, roughness: 0.4, clearcoat: 0.6 });
+      const screen = phys({ color: 0x101418, roughness: 0.08, clearcoat: 1 });
+      const face = glow(0x8ff7e0, 1.9), cheek = glow(0xff8fb0, 1.2);
+      J.pelvis.add(ball(0.13, mint, 0, -0.01, 0, 1, 0.7, 0.85, 32));
+      J.chest.add(ball(0.17, body, 0, 0.13, 0, 1, 1.05, 0.88, 40));
+      J.chest.add(ball(0.06, mint, 0, 0.12, 0.13, 1, 1, 0.35, 24));        // belly button
+      J.neck.add(mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.05, 20), mint));
+      // big round head with a screen face
+      J.head.add(ball(0.17, body, 0, 0.15, 0, 1.08, 0.95, 0.98, 48));
+      const scr = visorShell(0.172, screen, 0.15, 1.5, 0.95, 0.05);
+      scr.scale.set(1.08, 0.95, 0.98);
+      J.head.add(scr);
+      for (const sx of [1, -1]) {
+        J.head.add(ball(0.022, face, sx * 0.06, 0.17, 0.158, 0.8, 1.2, 0.4, 16));
+        J.head.add(ball(0.016, cheek, sx * 0.1, 0.12, 0.14, 1.3, 0.7, 0.4, 14));
+        J.head.add(ball(0.05, mint, sx * 0.18, 0.15, 0, 0.45, 1, 1, 20));   // ear pods
+      }
+      J.head.add(mesh(new THREE.TorusGeometry(0.03, 0.006, 8, 20, Math.PI), face, 0, 0.12, 0.162).rotateZ(Math.PI));
+      J.head.add(mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.08, 8), mint, 0, 0.33, 0).rotateZ(0.3));
+      J.head.add(ball(0.022, cheek, -0.012, 0.37, 0, 1, 1, 1, 14));
+      for (const [s, sx] of SIDES) {
+        J["shoulder" + s].add(ball(0.05, mint, 0, 0, 0, 1, 1, 1, 20));
+        taper(J["shoulder" + s], D.upperArm, 0.05, 0.046, body);
+        J["elbow" + s].add(ball(0.048, mint, 0, 0, 0, 1, 1, 1, 18));
+        taper(J["elbow" + s], D.foreArm, 0.046, 0.042, body);
+        claw(J, s, sx, D, { shell: mint, joint: body, tip: body, size: 0.085 });
+        J["hip" + s].add(ball(0.065, mint, 0, 0, 0, 1, 1, 1, 18));
+        taper(J["hip" + s], D.thigh, 0.07, 0.064, body);
+        J["knee" + s].add(ball(0.062, mint, 0, 0, 0, 1, 1, 1, 18));
+        taper(J["knee" + s], D.shin, 0.065, 0.06, body);
+        J["ankle" + s].add(ball(0.08, mint, 0, -0.035, 0.04, 0.95, 0.55, 1.4, 28));
+      }
+    },
+  },
+
 };
 
 const DEFAULT_ROBOT = "aether";
@@ -869,9 +1087,10 @@ function setRobot(id) {
   scene.remove(root);
   disposeRobot(robot);
   // reframe the camera around the new robot's height
-  const k = next.D.hipH / robot.D.hipH;
+  const focus = (D) => D.focusY ?? D.hipH;            // camera height; big-headed robots look higher
+  const k = focus(next.D) / focus(robot.D);
   const offset = camera.position.clone().sub(controls.target).multiplyScalar(THREE.MathUtils.clamp(k, 0.75, 1.35));
-  controls.target.y = next.D.hipH;
+  controls.target.y = focus(next.D);
   camera.position.copy(controls.target).add(offset);
   robot = next; root = next.root; J = next.J;
   scene.add(root);
@@ -1714,8 +1933,8 @@ function resize() {
 }
 function frameCamera() {
   const portrait = innerWidth < innerHeight;
-  const k = robot.D.hipH / 0.95;
-  controls.target.set(0, robot.D.hipH, 0);
+  const k = (robot.D.focusY ?? robot.D.hipH) / 0.95;
+  controls.target.set(0, robot.D.focusY ?? robot.D.hipH, 0);
   camera.position.set(0.9 * k, 1.35 * k, (portrait ? 5.2 : 3.6) * Math.max(k, 0.75));
 }
 function renderRobotPicker() {
