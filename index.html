@@ -1149,7 +1149,31 @@ function ingestPose(world, norm, tMs) {
   const [a, b] = settings.upper ? [11, 12] : [23, 24];
   const bodyX = (norm[a].x + norm[b].x) / 2 - 0.5;
   rootXTarget = rootXFilter.filter(sx * bodyX * 2.4, t);
+  trackJump(norm, tMs);
   poseTime = tMs;
+}
+
+/* ---------- Jumping (full-body mode) ---------- */
+// World landmarks are centred on the hips, so a jump only shows up in the image: the hips rise above
+// where they rest when standing. The rise is measured in torso lengths and replayed on the robot's torso.
+let liftRel = 0;                           // jump height in torso lengths (robot-independent)
+const jump = { base: null, torso: 0, t: 0 };
+const JUMP_DEADZONE = 0.06;                // ignore rises under 6% of torso length (sway, noise)
+function trackJump(norm, tMs) {
+  const ok = !settings.upper && [11, 12, 23, 24].every((i) => (norm[i].visibility ?? 1) > VIS_MIN);
+  if (!ok) { liftRel = 0; jump.base = null; return; }
+  const hipY = (norm[23].y + norm[24].y) / 2;
+  const torso = hipY - (norm[11].y + norm[12].y) / 2;
+  if (torso < 0.03) return;
+  if (jump.base === null) Object.assign(jump, { base: hipY, torso, t: tMs });
+  const dt = Math.min(0.2, Math.max(0, (tMs - jump.t) / 1000));
+  jump.t = tMs;
+  const rise = (jump.base - hipY) / jump.torso;            // > 0: hips above their resting height
+  liftRel = Math.max(0, rise - JUMP_DEADZONE);
+  // resting height: follows a crouch or a step forward at once, drifts up only slowly (so a jump stands out)
+  const tau = hipY > jump.base ? 0.08 : 1.5;
+  jump.base += (hipY - jump.base) * (1 - Math.exp(-dt / tau));
+  if (rise < JUMP_DEADZONE) jump.torso += (torso - jump.torso) * (1 - Math.exp(-dt / 0.5));
 }
 
 /* ---------- Hands (upper-body mode): finger grip + precise palm direction ---------- */
@@ -1368,11 +1392,19 @@ function idlePose(t) {
 
 // keep the lowest foot contact on the floor
 const _wp = new THREE.Vector3();
-function groundLock() {
-  root.updateMatrixWorld(true);
-  let minY = Infinity;
-  for (const n of ["toeL", "heelL", "toeR", "heelR"]) minY = Math.min(minY, J[n].getWorldPosition(_wp).y);
-  root.position.y -= minY * 0.35;
+// While airborne the ground offset is frozen, so the pelvis rises by the jump height and the legs
+// (bent or tucked, as tracked) hang below it instead of being pulled back to the floor.
+let groundOffset = 0, liftNow = 0;
+function groundLock(lift = 0) {
+  liftNow += (lift - liftNow) * (lift > liftNow ? 0.6 : 0.35);
+  if (liftNow < 0.015) {
+    root.position.y = groundOffset;
+    root.updateMatrixWorld(true);
+    let minY = Infinity;
+    for (const n of ["toeL", "heelL", "toeR", "heelR"]) minY = Math.min(minY, J[n].getWorldPosition(_wp).y);
+    groundOffset -= minY * 0.35;
+  }
+  root.position.y = groundOffset + liftNow;
 }
 
 /* ---------- Pose landmarker ---------- */
@@ -1569,8 +1601,8 @@ function handlePose(world, norm, now, hands = null) {
 
 /* ---------- Motion recorder ---------- */
 // A clip stores the filtered landmarks (not robot joint angles), so it can be replayed on any robot.
-// Frame layout: [t(ms), ok(0/1), rootX, x0,y0,z0 … x32,y32,z32, vis0 … vis32, gripL, gripR]
-// (clips made before finger tracking have no grip values: 135 numbers per frame)
+// Frame layout: [t(ms), ok(0/1), rootX, x0,y0,z0 … x32,y32,z32, vis0 … vis32, gripL, gripR, lift]
+// (older clips: 135 numbers without grip, 137 without lift)
 const MAX_REC_MS = 3 * 60 * 1000;
 const round3 = (v) => Math.round(v * 1000) / 1000;
 const fmtTime = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -1587,6 +1619,7 @@ const recorder = {
     for (let i = 0; i < 33; i++) f.push(round3(P[i].x), round3(P[i].y), round3(P[i].z));
     for (let i = 0; i < 33; i++) f.push(Math.round(VIS[i] * 100) / 100);
     f.push(Math.round(gripLive.L * 100) / 100, Math.round(gripLive.R * 100) / 100);   // claw grip, -1 = none
+    f.push(round3(liftRel));                                                            // jump height (torso lengths)
     this.frames.push(f);
     if (t > MAX_REC_MS) this.finish();
   },
@@ -1633,7 +1666,7 @@ function saveClips() {
 }
 function validClip(c) {
   return c && typeof c.name === "string" && Array.isArray(c.frames) && c.frames.length > 1 &&
-    c.frames.every((f) => Array.isArray(f) && (f.length === 135 || f.length === 137) && f.every(Number.isFinite));
+    c.frames.every((f) => Array.isArray(f) && [135, 137, 138].includes(f.length) && f.every(Number.isFinite));
 }
 
 /* ---------- Playback ---------- */
@@ -1697,6 +1730,7 @@ const player = {
     const near = k < 0.5 ? a : b;
     this.grip.L = near.length > 135 ? near[135] : -1;
     this.grip.R = near.length > 135 ? near[136] : -1;
+    liftRel = a.length > 137 ? lerp(137) : 0;
     return near[1] === 1;
   },
 };
@@ -1919,7 +1953,7 @@ function frame() {
   renderGuide(now);
   const tx = tracking && settings.follow ? THREE.MathUtils.clamp(rootXTarget, -2, 2) : 0;
   root.position.x += (tx - root.position.x) * 0.15;
-  groundLock();
+  groundLock(tracking && !upper ? liftRel * (robot.D.chestY + robot.D.shoulderY) * 1.1 : 0);
   controls.update();
   renderer.render(scene, camera);
   exporter.tick(now);                    // must run right after render so the WebGL frame is still readable
@@ -2165,6 +2199,7 @@ if (isHosted) {
 if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; handlePose(world, norm, performance.now(), hands); };
   window.__grip = () => ({ ...gripNow });
+  window.__rootY = () => +root.position.y.toFixed(3);
   window.__lookAt = (joint, dist = 0.45, dir = [0.25, 0.12, 1]) => {   // move the camera close to a joint
     const p = J[joint].getWorldPosition(new THREE.Vector3());
     controls.target.copy(p);
