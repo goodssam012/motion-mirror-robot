@@ -1154,26 +1154,30 @@ function ingestPose(world, norm, tMs) {
 }
 
 /* ---------- Jumping (full-body mode) ---------- */
-// World landmarks are centred on the hips, so a jump only shows up in the image: the hips rise above
-// where they rest when standing. The rise is measured in torso lengths and replayed on the robot's torso.
-let liftRel = 0;                           // jump height in torso lengths (robot-independent)
-const jump = { base: null, torso: 0, t: 0 };
-const JUMP_DEADZONE = 0.06;                // ignore rises under 6% of torso length (sway, noise)
+// World landmarks are centred on the hips, so a jump only shows up in the image. It is measured at the
+// feet: the lowest foot point rises above the floor line. Squatting or standing up moves the hips but
+// keeps the feet down, so it never counts as a jump (the legs and the foot ground-lock handle squats).
+// The rise is kept in torso lengths so it replays at the right size on any robot.
+let liftRel = 0;                           // height of the lowest foot above the floor, in torso lengths
+const jump = { floor: null, torso: 0, t: 0 };
+const JUMP_DEADZONE = 0.08;                // ignore rises under 8% of torso length (noise, heel raises)
+const FOOT_PTS = [27, 28, 29, 30, 31, 32];
 function trackJump(norm, tMs) {
-  const ok = !settings.upper && [11, 12, 23, 24].every((i) => (norm[i].visibility ?? 1) > VIS_MIN);
-  if (!ok) { liftRel = 0; jump.base = null; return; }
-  const hipY = (norm[23].y + norm[24].y) / 2;
-  const torso = hipY - (norm[11].y + norm[12].y) / 2;
-  if (torso < 0.03) return;
-  if (jump.base === null) Object.assign(jump, { base: hipY, torso, t: tMs });
+  const ok = !settings.upper && [11, 12, 23, 24].every((i) => (norm[i].visibility ?? 1) > VIS_MIN) &&
+    FOOT_PTS.some((i) => (norm[i].visibility ?? 1) > VIS_MIN);
+  if (!ok) { liftRel = 0; jump.floor = null; return; }
+  let footY = -Infinity;                   // image y grows downward: the largest y is the lowest point
+  for (const i of FOOT_PTS) if ((norm[i].visibility ?? 1) > VIS_MIN) footY = Math.max(footY, norm[i].y);
+  const torso = (norm[23].y + norm[24].y) / 2 - (norm[11].y + norm[12].y) / 2;
+  if (jump.floor === null) Object.assign(jump, { floor: footY, torso: Math.max(torso, 0.05), t: tMs });
   const dt = Math.min(0.2, Math.max(0, (tMs - jump.t) / 1000));
   jump.t = tMs;
-  const rise = (jump.base - hipY) / jump.torso;            // > 0: hips above their resting height
+  const rise = (jump.floor - footY) / jump.torso;          // > 0: feet above the floor line
   liftRel = Math.max(0, rise - JUMP_DEADZONE);
-  // resting height: follows a crouch or a step forward at once, drifts up only slowly (so a jump stands out)
-  const tau = hipY > jump.base ? 0.08 : 1.5;
-  jump.base += (hipY - jump.base) * (1 - Math.exp(-dt / tau));
-  if (rise < JUMP_DEADZONE) jump.torso += (torso - jump.torso) * (1 - Math.exp(-dt / 0.5));
+  // floor line: follows the feet down at once (stepping closer), up only slowly (so a jump stands out)
+  jump.floor += (footY - jump.floor) * (1 - Math.exp(-dt / (footY > jump.floor ? 0.08 : 1.5)));
+  // torso length as seen upright: grows at once, shrinks slowly (leaning in a squat shortens it briefly)
+  if (torso > 0.03) jump.torso += (torso - jump.torso) * (1 - Math.exp(-dt / (torso > jump.torso ? 0.3 : 3)));
 }
 
 /* ---------- Hands (upper-body mode): finger grip + precise palm direction ---------- */
@@ -1392,19 +1396,15 @@ function idlePose(t) {
 
 // keep the lowest foot contact on the floor
 const _wp = new THREE.Vector3();
-// While airborne the ground offset is frozen, so the pelvis rises by the jump height and the legs
-// (bent or tucked, as tracked) hang below it instead of being pulled back to the floor.
-let groundOffset = 0, liftNow = 0;
+// The body is moved so the lowest foot sits at `lift` (0 = on the floor). Bending the knees therefore
+// lowers the whole robot into a squat; during a jump the feet are held at the measured height.
+let liftNow = 0;
 function groundLock(lift = 0) {
   liftNow += (lift - liftNow) * (lift > liftNow ? 0.6 : 0.35);
-  if (liftNow < 0.015) {
-    root.position.y = groundOffset;
-    root.updateMatrixWorld(true);
-    let minY = Infinity;
-    for (const n of ["toeL", "heelL", "toeR", "heelR"]) minY = Math.min(minY, J[n].getWorldPosition(_wp).y);
-    groundOffset -= minY * 0.35;
-  }
-  root.position.y = groundOffset + liftNow;
+  root.updateMatrixWorld(true);
+  let minY = Infinity;
+  for (const n of ["toeL", "heelL", "toeR", "heelR"]) minY = Math.min(minY, J[n].getWorldPosition(_wp).y);
+  root.position.y -= (minY - liftNow) * (liftNow > 0.015 ? 0.7 : 0.35);
 }
 
 /* ---------- Pose landmarker ---------- */
@@ -2200,6 +2200,7 @@ if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; handlePose(world, norm, performance.now(), hands); };
   window.__grip = () => ({ ...gripNow });
   window.__rootY = () => +root.position.y.toFixed(3);
+  window.__heights = () => { root.updateMatrixWorld(true); const y = (n) => +J[n].getWorldPosition(new THREE.Vector3()).y.toFixed(3); return { pelvis: y("pelvis"), foot: Math.min(y("toeL"), y("heelL"), y("toeR"), y("heelR")) }; };
   window.__lookAt = (joint, dist = 0.45, dir = [0.25, 0.12, 1]) => {   // move the camera close to a joint
     const p = J[joint].getWorldPosition(new THREE.Vector3());
     controls.target.copy(p);
