@@ -1325,7 +1325,12 @@ class OneEuro {
     return this.x;
   }
 }
-let filters = Array.from({ length: 33 * 3 }, () => new OneEuro());
+// Depth (z) from a single camera is a guess and shakes far more than x / y, so it is smoothed harder at
+// low speed; fast movements still get through because the filter opens up with speed.
+const Z_SMOOTH = 0.45;
+const makeFilters = () => Array.from({ length: 33 * 3 }, (_, k) =>
+  k % 3 === 2 ? new OneEuro(RESPONSE[response].cut * Z_SMOOTH) : new OneEuro());
+let filters = makeFilters();
 let rootXFilter = new OneEuro(0.8, 0.8);
 function resetFilters() { filters.forEach((f) => f.reset()); rootXFilter.reset(); }
 
@@ -1550,21 +1555,38 @@ function basisQuat(xDir, upDir, out) {
   _m.makeBasis(x, y, z);
   return out.setFromRotationMatrix(_m);
 }
+// A joint the camera briefly loses (arm behind the back, hand out of frame) keeps its last pose for a
+// moment instead of dropping to the rest pose; only after HIDE_HOLD_MS does it ease back to rest.
+const HIDE_HOLD_MS = 800;
+function seenJoint(n) { n.userData.seenAt = performance.now(); }
+function hiddenJoint(n, hold = true) {
+  if (!hold) { n.quaternion.slerp(_qr.identity(), SLERP); return; }    // deliberately at rest (upper-body legs)
+  if (performance.now() - (n.userData.seenAt ?? -1e9) < HIDE_HOLD_MS) return;
+  n.quaternion.slerp(_qr.identity(), 0.05);
+}
+const _qr = new THREE.Quaternion();
+// Joint limits (radians from the rest pose) keep noisy points from twisting the robot into poses a body
+// cannot make. Knees are hinges: the shin may only swing backwards (local -Z) from the thigh.
+const LIMIT = { head: 1.2, chest: 1.3, elbow: 2.7, hip: 2.4, knee: 2.6, ankle: 0.9 };
+const kneeHinge = (local) => { if (local.z > 0.04) { local.z = 0.04; local.normalize(); } };
 // rotate node (in its parent's frame) to match a world-space target orientation
-function applyWorldQuat(n, worldQ, valid) {
-  if (valid) {
-    n.parent.getWorldQuaternion(_qp).invert();
-    _qt.multiplyQuaternions(_qp, worldQ);
-  } else _qt.identity();
+function applyWorldQuat(n, worldQ, valid, max = 0) {
+  if (!valid) { hiddenJoint(n); return; }
+  n.parent.getWorldQuaternion(_qp).invert();
+  _qt.multiplyQuaternions(_qp, worldQ);
+  if (max) capAngle(_qt, max);
+  seenJoint(n);
   n.quaternion.slerp(_qt, SLERP);
 }
 // swing node so its rest direction points along worldDir
-function aim(n, restDir, worldDir, valid) {
-  if (valid && worldDir.lengthSq() > 1e-8) {
-    n.parent.getWorldQuaternion(_qp).invert();
-    const local = worldDir.clone().applyQuaternion(_qp).normalize();
-    _qt.setFromUnitVectors(restDir, local);
-  } else _qt.identity();
+function aim(n, restDir, worldDir, valid, opt = null) {
+  if (!valid || worldDir.lengthSq() < 1e-8) { hiddenJoint(n, opt?.hold ?? true); return; }
+  n.parent.getWorldQuaternion(_qp).invert();
+  const local = worldDir.clone().applyQuaternion(_qp).normalize();
+  opt?.hinge?.(local);
+  _qt.setFromUnitVectors(restDir, local);
+  if (opt?.max) capAngle(_qt, opt.max);
+  seenJoint(n);
   n.quaternion.slerp(_qt, SLERP);
 }
 
@@ -1594,7 +1616,8 @@ function aimWrist(n, wr, pk, ix) {
     _hz.addScaledVector(_hy, -_hz.dot(_hy));
     ok = _hz.lengthSq() > 1e-8;
   }
-  if (!ok) { n.quaternion.slerp(_qi.identity(), SLERP * 0.5); return; }
+  if (!ok) { hiddenJoint(n); return; }
+  seenJoint(n);
   _hz.normalize();
   _hx.crossVectors(_hy, _hz);
   _m.makeBasis(_hx, _hy, _hz);
@@ -1630,7 +1653,7 @@ function applyPose(upper = false) {
 
   // chest: shoulder line, leaning with the spine when the hips are visible
   if (torsoOk) basisQuat(tmp.subVectors(P[11], P[12]), hipsOk ? up : UP, qChest);
-  applyWorldQuat(J.chest, qChest, torsoOk);
+  applyWorldQuat(J.chest, qChest, torsoOk, LIMIT.chest);
 
   // head
   const headOk = seen(0, 7, 8);
@@ -1642,19 +1665,19 @@ function applyPose(upper = false) {
     _m.makeBasis(x, y, z);
     qHead.setFromRotationMatrix(_m).multiply(HEAD_PITCH_FIX);
   }
-  applyWorldQuat(J.head, qHead, headOk);
+  applyWorldQuat(J.head, qHead, headOk, LIMIT.head);
 
   // arms
   for (const [s, sh, el, wr, pk, ix] of [["L", 11, 13, 15, 17, 19], ["R", 12, 14, 16, 18, 20]]) {
     aim(J["shoulder" + s], DOWN, tmp.subVectors(P[el], P[sh]), seen(sh, el));
-    aim(J["elbow" + s], DOWN, tmp.subVectors(P[wr], P[el]), seen(el, wr));
+    aim(J["elbow" + s], DOWN, tmp.subVectors(P[wr], P[el]), seen(el, wr), { max: LIMIT.elbow });
     aimWrist(J["wrist" + s], wr, pk, ix);
   }
   // legs (held straight in upper-body mode)
   for (const [s, hp, kn, an, he, to] of [["L", 23, 25, 27, 29, 31], ["R", 24, 26, 28, 30, 32]]) {
-    aim(J["hip" + s], DOWN, tmp.subVectors(P[kn], P[hp]), !upper && seen(hp, kn));
-    aim(J["knee" + s], DOWN, tmp.subVectors(P[an], P[kn]), !upper && seen(kn, an));
-    aim(J["ankle" + s], FWD, tmp.subVectors(P[to], P[he]), !upper && seen(he, to));
+    aim(J["hip" + s], DOWN, tmp.subVectors(P[kn], P[hp]), !upper && seen(hp, kn), { max: LIMIT.hip, hold: !upper });
+    aim(J["knee" + s], DOWN, tmp.subVectors(P[an], P[kn]), !upper && seen(kn, an), { max: LIMIT.knee, hinge: kneeHinge, hold: !upper });
+    aim(J["ankle" + s], FWD, tmp.subVectors(P[to], P[he]), !upper && seen(he, to), { max: LIMIT.ankle, hold: !upper });
   }
 }
 
@@ -1684,6 +1707,80 @@ function groundLock(lift = 0) {
   let minY = Infinity;
   for (const n of ["toeL", "heelL", "toeR", "heelR"]) minY = Math.min(minY, J[n].getWorldPosition(_wp).y);
   root.position.y -= (minY - liftNow) * (liftNow > 0.015 ? 0.7 : 0.35);
+}
+
+// Foot lock: a foot resting on the floor is pinned where it stands, and the hip and knee are re-aimed
+// (two-bone IK) to keep it there, so camera noise no longer makes standing feet slide around. The pin
+// lets go when the person lifts the foot or really steps away, and blends in and out to avoid pops.
+const FOOT_LOCK = { down: 0.035, drift: 0.06, speed: 0.35, creep: 0.04 };
+const _ia = new THREE.Vector3(), _ib = new THREE.Vector3(), _ic = new THREE.Vector3(), _it = new THREE.Vector3();
+const _d1 = new THREE.Vector3(), _d2 = new THREE.Vector3(), _d3 = new THREE.Vector3(), _d4 = new THREE.Vector3(), _d5 = new THREE.Vector3();
+const _ax0 = new THREE.Vector3(), _ax1 = new THREE.Vector3();
+const _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion(), _qc = new THREE.Quaternion();
+const _r0 = new THREE.Quaternion(), _r1 = new THREE.Quaternion(), _r2 = new THREE.Quaternion(), _qn = new THREE.Quaternion();
+function setWorldQuat(n, q) {
+  n.parent.getWorldQuaternion(_qp).invert();
+  n.quaternion.multiplyQuaternions(_qp, q);
+  n.updateMatrixWorld(true);
+}
+// re-aim hip A and knee B so ankle C reaches t; the foot keeps its world orientation
+function twoBoneIK(A, B, C, t) {
+  const a = A.getWorldPosition(_ia), b = B.getWorldPosition(_ib), c = C.getWorldPosition(_ic);
+  const lab = a.distanceTo(b), lcb = b.distanceTo(c);
+  const lat = THREE.MathUtils.clamp(a.distanceTo(t), 0.01, lab + lcb - 0.001);
+  const cl = (v) => THREE.MathUtils.clamp(v, -1, 1);
+  const ac = _d1.subVectors(c, a).normalize(), ab = _d2.subVectors(b, a).normalize();
+  const bc = _d4.subVectors(c, b).normalize(), at = _d5.subVectors(t, a).normalize();
+  const ba = _d3.copy(ab).negate();
+  _ax0.crossVectors(ac, ab);
+  if (_ax0.lengthSq() < 1e-6) return;                     // leg dead straight: bend plane unknown, skip
+  _ax0.normalize();
+  const acab0 = Math.acos(cl(ac.dot(ab))), babc0 = Math.acos(cl(ba.dot(bc))), acat0 = Math.acos(cl(ac.dot(at)));
+  const acab1 = Math.acos(cl((lcb * lcb - lab * lab - lat * lat) / (-2 * lab * lat)));
+  const babc1 = Math.acos(cl((lat * lat - lab * lab - lcb * lcb) / (-2 * lab * lcb)));
+  A.getWorldQuaternion(_qa); B.getWorldQuaternion(_qb); C.getWorldQuaternion(_qc);
+  _r0.setFromAxisAngle(_ax0, acab1 - acab0);
+  _r1.setFromAxisAngle(_ax0, babc1 - babc0);
+  _ax1.crossVectors(ac, at);
+  if (_ax1.lengthSq() > 1e-10) _r2.setFromAxisAngle(_ax1.normalize(), acat0); else _r2.identity();
+  const whole = _qn.multiplyQuaternions(_r2, _r0);
+  setWorldQuat(A, _qa.premultiply(whole));
+  setWorldQuat(B, _qb.premultiply(_r1).premultiply(whole));
+  setWorldQuat(C, _qc);
+}
+// The IK only changes what is drawn: the tracked leg pose is put back right after rendering, so the
+// next frame still eases from the person's real pose and a real step is never held back by the pin.
+const ikSaved = [];
+function restoreIK() {
+  for (const [n, q] of ikSaved) n.quaternion.copy(q);
+  ikSaved.length = 0;
+}
+function footLock(active, now) {
+  if (window.__noFootLock) active = false;   // debug: compare with the lock switched off
+  root.updateMatrixWorld(true);
+  const st = (J.footLock ??= { t: now, L: { on: false, w: 0, pos: new THREE.Vector3(), prev: null }, R: { on: false, w: 0, pos: new THREE.Vector3(), prev: null } });
+  const dt = Math.max((now - st.t) / 1000, 1e-3);
+  st.t = now;
+  for (const s of ["L", "R"]) {
+    const L = st[s];
+    const c = J["ankle" + s].getWorldPosition(_ic).clone();
+    const footY = Math.min(J["toe" + s].getWorldPosition(_wp).y, J["heel" + s].getWorldPosition(_wp).y);
+    const speed = L.prev ? Math.hypot(c.x - L.prev.x, c.z - L.prev.z) / dt : 0;
+    L.prev = c;
+    const planted = active && liftNow < 0.02 && footY < liftNow + FOOT_LOCK.down;
+    if (!L.on && planted && speed < FOOT_LOCK.speed) { L.on = true; L.pos.set(c.x, 0, c.z); }
+    else if (L.on && (!planted || Math.hypot(c.x - L.pos.x, c.z - L.pos.z) > FOOT_LOCK.drift)) L.on = false;
+    // a pinned foot still creeps slowly toward where the person's foot really is: jitter is filtered
+    // out, but a pin set a little early (while the foot was still settling) does not stay off for good
+    if (L.on) { L.pos.x += (c.x - L.pos.x) * FOOT_LOCK.creep; L.pos.z += (c.z - L.pos.z) * FOOT_LOCK.creep; }
+    L.w += ((L.on ? 1 : 0) - L.w) * (L.on ? 0.25 : 0.2);
+    L.shown = c;
+    if (L.w < 0.01) continue;
+    _it.set(L.pos.x, c.y, L.pos.z).lerp(c, 1 - L.w);
+    for (const n of ["hip", "knee", "ankle"]) ikSaved.push([J[n + s], J[n + s].quaternion.clone()]);
+    twoBoneIK(J["hip" + s], J["knee" + s], J["ankle" + s], _it);
+    L.shown = _it.clone();
+  }
 }
 
 /* ---------- Pose landmarker ---------- */
@@ -2009,7 +2106,7 @@ function newPerson() {
 function freshState() {
   const hand = () => ({ t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null });
   return {
-    filters: Array.from({ length: 33 * 3 }, () => new OneEuro()), rootXFilter: new OneEuro(0.8, 0.8),
+    filters: makeFilters(), rootXFilter: new OneEuro(0.8, 0.8),
     P: Array.from({ length: 33 }, () => new THREE.Vector3()), VIS: new Float32Array(33),
     poseTime: -1e9, rootXTarget: 0, liftRel: 0, jump: { floor: null, torso: 0, t: 0 }, liftNow: 0,
     HANDS: { L: hand(), R: hand() }, gripLive: { L: null, R: null }, gripNow: { L: restFingers(), R: restFingers() },
@@ -2631,11 +2728,13 @@ function frame() {
     }
     root.position.x += (tx - root.position.x) * RESPONSE[response].root;
     groundLock(tracking && !upper ? liftRel * (robot.D.chestY + robot.D.shoulderY) * 1.1 : 0);
+    footLock(tracking && !upper, now);
   }
   useActor(actors[0]);
   if (actors[1] && now - actors[1].seen > 5000) despawnSecond();   // second person gone for good
   controls.update();
   renderer.render(scene, camera);
+  restoreIK();
   exporter.tick(now);                    // must run right after render so the WebGL frame is still readable
 }
 
@@ -2713,7 +2812,7 @@ selResponse.addEventListener("change", () => {
   SLERP = r.slerp;
   // retune every live filter (each person on stage has their own set)
   const sets = [filters, ...actors.filter(Boolean).map((a) => a.filters).filter(Boolean)];
-  for (const fs of sets) for (const f of fs) { f.minCutoff = r.cut; f.beta = r.beta; }
+  for (const fs of sets) fs.forEach((f, k) => { f.minCutoff = k % 3 === 2 ? r.cut * Z_SMOOTH : r.cut; f.beta = r.beta; });
   try { localStorage.setItem(RESPONSE_KEY, response); } catch {}
 });
 msgEl.addEventListener("click", hideMsg);
@@ -2900,6 +2999,7 @@ if (isHosted) {
 if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; processPeople([{ world, norm }], performance.now(), hands); };
   window.__control = () => ({ ...control });
+  window.__feet = () => { root.updateMatrixWorld(true); const f = (s) => { const p = J.footLock?.[s].shown ?? J["ankle" + s].getWorldPosition(new THREE.Vector3()); return { x: +p.x.toFixed(3), z: +p.z.toFixed(3), lock: !!J.footLock?.[s].on }; }; return { L: f("L"), R: f("R") }; };
   window.__handAge = () => ({ L: Math.round(performance.now() - HANDS.L.t), R: Math.round(performance.now() - HANDS.R.t) });
   window.__handCanvas = handCanvas;
   window.__feedPeople = (list, hands = null) => { running = true; processPeople(list, performance.now(), hands); };
