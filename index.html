@@ -1258,6 +1258,10 @@ let root = robot.root, J = robot.J;
 // How many people are tracked at once. Two people (two robots) works, but the AI then has to find and
 // follow every person and their hands each frame, which is too slow on phones, so it is set to one.
 const MAX_PEOPLE = 1;
+// With one robot the AI still looks for up to two people, so it can tell who stands in front:
+// only the controlling person moves the robot and everyone else is ignored, unless they stand
+// clearly closer to the camera (look bigger) for a moment, which hands them control.
+const DETECT_PEOPLE = 2;
 let actors = [null, null], cur = null;   // one actor per tracked person (see "Two people, two robots")
 scene.add(root);
 
@@ -1624,7 +1628,7 @@ async function loadLandmarker(variant) {
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_URL(variant), delegate },
     runningMode: "VIDEO",
-    numPoses: MAX_PEOPLE,
+    numPoses: MAX_PEOPLE === 1 ? DETECT_PEOPLE : MAX_PEOPLE,
     minPoseDetectionConfidence: 0.5,
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
@@ -1988,8 +1992,51 @@ function bodyCenter(norm) {
 const NEAR = 0.3;        // a person moves less than this (in image widths) between frames
 const MIN_GAP = 1.0;     // metres between the two robots on stage
 const ALIVE_MS = 700;    // an actor not seen for this long has a free slot
+// how big a person looks (≈ how close to the camera): torso length or shoulder width, in image heights
+function bodySize(norm) {
+  const ar = (video.videoWidth || 640) / (video.videoHeight || 480);
+  const seen = (i) => (norm[i].visibility ?? 1) > VIS_MIN;
+  const d = (a, b) => Math.hypot((a.x - b.x) * ar, a.y - b.y);
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  let size = seen(11) && seen(12) ? d(norm[11], norm[12]) : 0;
+  if (seen(11) && seen(12) && seen(23) && seen(24)) size = Math.max(size, d(mid(norm[11], norm[12]), mid(norm[23], norm[24])));
+  return size || d(norm[7], norm[8]) * 2;   // shoulders hidden: ear to ear
+}
+const TAKEOVER = 1.2;      // a challenger must look this much bigger than the controller …
+const TAKEOVER_MS = 500;   // … for this long to take control
+const control = { center: null, seen: -1e9, challenger: null, switched: 0 };
+function pickController(list, now) {
+  if (!list.length) return null;
+  for (const d of list) d.size = bodySize(d.norm);
+  const biggest = list.reduce((a, b) => (b.size > a.size ? b : a));
+  const take = (d) => {
+    if (control.center && now - control.seen < ALIVE_MS) { control.switched++; resetFilters(); bodyOk = false; okStart = 0; }
+    control.challenger = null;
+    return d;
+  };
+  let me = null;
+  if (control.center && now - control.seen < ALIVE_MS) {
+    // keep following the person in control (the detection closest to where they were)
+    const dist = (d) => Math.hypot(d.c.x - control.center.x, d.c.y - control.center.y);
+    const near = list.filter((d) => dist(d) < NEAR).sort((a, b) => dist(a) - dist(b));
+    me = near[0] ?? null;
+    if (!me) return null;   // controller briefly missing: nobody else takes over meanwhile
+    // someone clearly in front of the controller for a moment takes control
+    const rival = list.filter((d) => d !== me).reduce((a, b) => (!a || b.size > a.size ? b : a), null);
+    if (rival && rival.size > me.size * TAKEOVER) {
+      const ch = control.challenger;
+      if (ch && Math.hypot(rival.c.x - ch.center.x, rival.c.y - ch.center.y) < NEAR) {
+        ch.center = rival.c;
+        if (now - ch.since >= TAKEOVER_MS) me = take(rival);
+      } else control.challenger = { since: now, center: rival.c };
+    } else control.challenger = null;
+  } else me = take(biggest);   // nobody in control yet: the person in front gets it
+  control.center = me.c;
+  control.seen = now;
+  return me;
+}
 function assignPeople(list, now) {
-  if (MAX_PEOPLE === 1) return list.length ? [[0, list[0]]] : [];
+  if (MAX_PEOPLE === 1) { const d = pickController(list, now); return d ? [[0, d]] : []; }
   const alive = [0, 1].map((k) => !!(actors[k]?.center && now - actors[k].seen < ALIVE_MS));
   const dist = (k, d) => Math.hypot(d.c.x - actors[k].center.x, d.c.y - actors[k].center.y);
   const dets = list.slice(0, 2);
@@ -2020,7 +2067,9 @@ function processPeople(list, now, hands = null) {
     handlePose(d.world, d.norm, now, hands);
   }
   useActor(actors[0]);
-  drawOverlay(list.map((d) => ({ norm: d.norm, ok: d.actor ? (d.actor === cur ? bodyOk : d.actor.bodyOk) : false })));
+  // with one robot only the person in control is drawn; the others are ignored
+  const shown = MAX_PEOPLE === 1 ? list.filter((d) => d.actor) : list;
+  drawOverlay(shown.map((d) => ({ norm: d.norm, ok: d.actor ? (d.actor === cur ? bodyOk : d.actor.bodyOk) : false })));
 }
 
 
@@ -2358,7 +2407,7 @@ function detect(now) {
     processPeople(res.landmarks.map((norm, i) => ({ norm, world: res.worldLandmarks[i] })), now, hands);
     const two = actors[1] && now - actors[1].seen < 300 && actors[1].bodyOk;
     if (player.clip) setStatus("녹화 재생 중", "track");
-    else if (bodyOk || two) setStatus(`${recorder.active ? "녹화 중" : "추적 중"}${res.landmarks.length > 1 ? " · 2명" : ""} · ${fps} fps`, "track");
+    else if (bodyOk || two) setStatus(`${recorder.active ? "녹화 중" : "추적 중"}${res.landmarks.length > 1 && MAX_PEOPLE > 1 ? " · 2명" : ""} · ${fps} fps`, "track");
     else setStatus(settings.upper ? "상반신이 보이지 않음" : "전신이 보이지 않음", "lost");
   } else {
     drawOverlay(null);
@@ -2764,6 +2813,7 @@ if (isHosted) {
 // 개발용: 주소 끝에 #debug 를 붙이면 콘솔에서 가짜 포즈를 넣어 볼 수 있음
 if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; processPeople([{ world, norm }], performance.now(), hands); };
+  window.__control = () => ({ ...control });
   window.__feedPeople = (list, hands = null) => { running = true; processPeople(list, performance.now(), hands); };
   window.__actors = () => actors.map((a) => a && { robot: robotOf(a).id, x: +(a === cur ? root : a.root).position.x.toFixed(2), visible: (a === cur ? root : a.root).visible, seen: Math.round(performance.now() - a.seen) });
   window.__person = () => ({ robot: robot.id, sig: person.sig, session: !!person.session, strikes: person.strikes });
