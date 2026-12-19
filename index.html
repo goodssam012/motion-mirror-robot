@@ -509,18 +509,20 @@ function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = tru
   // index → pinky along the palm edge, slightly fanned
   [[0.375, 0.92], [0.125, 1], [-0.125, 0.95], [-0.375, 0.78]].forEach(([zf, lf], i) => {
     const base = node(w, 0, baseY, pz * zf);
-    digits.push({ nodes: chain(base, len * lf, [0.45, 0.3, 0.25], fw), sx, spread: zf, base });
+    digits.push({ nodes: chain(base, len * lf, [0.45, 0.3, 0.25], fw), sx, spread: zf, base, fi: i + 1 });
   });
   // thumb: starts on the palm face near the index side, points down and forward
   const tBase = node(w, -sx * px * 0.35, -palmL * 0.35, pz * 0.42);
-  digits.push({ nodes: chain(tBase, len * 0.72, [0.55, 0.45], fw * 1.1), sx, thumb: true, base: tBase });
+  digits.push({ nodes: chain(tBase, len * 0.72, [0.55, 0.45], fw * 1.1), sx, thumb: true, base: tBase, fi: 0 });
   J["claw" + s] = digits;
   setClaw(digits, 0.2);
 }
-function setClaw(digits, g) {
+// g: one value for the whole hand, or five curls [thumb, index, middle, ring, pinky] (0 straight … 1 curled)
+function setClaw(digits, grip) {
   if (!digits) return;
   const L = THREE.MathUtils.lerp;
   for (const d of digits) {
+    const g = Array.isArray(grip) ? grip[d.fi] : grip;
     const [h1, h2, h3] = d.nodes;
     if (d.thumb) {
       // open: thumb swings out to the index side; fist: folds across the palm over the fingers
@@ -1325,17 +1327,19 @@ function trackJump(norm, tMs) {
   if (torso > 0.03) jump.torso += (torso - jump.torso) * (1 - Math.exp(-dt / (torso > jump.torso ? 0.3 : 3)));
 }
 
-/* ---------- Hands (upper-body mode): finger grip + precise palm direction ---------- */
+/* ---------- Hands: each finger's curl + precise palm direction (both modes) ---------- */
 const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
-const REST_GRIP = 0.2;                     // relaxed, slightly closed claw when no hand data
+const REST_GRIP = 0.2;                     // relaxed, slightly curled fingers when no hand data
+const restFingers = () => [REST_GRIP, REST_GRIP, REST_GRIP, REST_GRIP, REST_GRIP];
 let handLm = null, handLoading = null, handFrame = 0;
 // latest hand-model measurement per robot side; palm vectors are in three.js space relative to the wrist
 const HANDS = {
-  L: { t: -1e9, grip: REST_GRIP, toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
-  R: { t: -1e9, grip: REST_GRIP, toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
+  L: { t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
+  R: { t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
 };
-const gripLive = { L: -1, R: -1 };         // -1 = no fresh hand data this frame
-const gripNow = { L: REST_GRIP, R: REST_GRIP };
+// five finger curls per robot side [thumb, index, middle, ring, pinky]; null = no fresh hand data
+const gripLive = { L: null, R: null };
+const gripNow = { L: restFingers(), R: restFingers() };
 
 function ensureHandLandmarker() {
   if (handLm || handLoading || !vision) return;
@@ -1352,11 +1356,27 @@ function ensureHandLandmarker() {
 }
 
 const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-// 0 = open hand, 1 = fist: how far the fingertips reach past the knuckles, relative to the palm
-function measureGrip(wl) {
-  let r = 0;
-  for (const [mcp, tip] of [[5, 8], [9, 12], [13, 16], [17, 20]]) r += d3(wl[tip], wl[0]) / Math.max(d3(wl[mcp], wl[0]), 1e-4);
-  return THREE.MathUtils.clamp((1.7 - r / 4) / (1.7 - 1.1), 0, 1);
+// bend angle at b between segments a→b and b→c (0 = straight)
+function bendAt(a, b, c) {
+  const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, vx = c.x - b.x, vy = c.y - b.y, vz = c.z - b.z;
+  const cos = (ux * vx + uy * vy + uz * vz) / Math.max(Math.hypot(ux, uy, uz) * Math.hypot(vx, vy, vz), 1e-8);
+  return Math.acos(THREE.MathUtils.clamp(cos, -1, 1));
+}
+// how curled each finger is, 0 = straight … 1 = fully curled: [thumb, index, middle, ring, pinky]
+// Each finger adds up the bends of its three knuckles, so one finger can fold while the others stay open.
+function measureFingers(wl) {
+  const clamp01 = (v) => THREE.MathUtils.clamp(v, 0, 1);
+  const out = [0];
+  for (const [m, p, d, t] of [[5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]]) {
+    const sum = bendAt(wl[0], wl[m], wl[p]) + bendAt(wl[m], wl[p], wl[d]) + bendAt(wl[p], wl[d], wl[t]);
+    out.push(clamp01((sum - 0.35) / 2.6));
+  }
+  // thumb: its own two knuckles, plus how far the tip has crossed toward the pinky side of the palm
+  const palm = Math.max(d3(wl[0], wl[9]), 1e-4);
+  const bend = clamp01((bendAt(wl[1], wl[2], wl[3]) + bendAt(wl[2], wl[3], wl[4]) - 0.3) / 1.2);
+  const cross = clamp01((1.25 - d3(wl[4], wl[17]) / palm) / 0.8);
+  out[0] = clamp01(0.5 * bend + 0.6 * cross);
+  return out;
 }
 
 function ingestHands(res, norm, tMs) {
@@ -1378,7 +1398,7 @@ function ingestHands(res, norm, tMs) {
     const rel = (p, out) => out.set(sx * (p.x - w0.x), -(p.y - w0.y), -(p.z - w0.z));
     rel(wl[17], H.toPinky);
     rel(wl[5], H.toIndex);
-    H.grip = measureGrip(wl);
+    H.fingers = measureFingers(wl);
     H.norm = res.landmarks[c.i];
     H.t = tMs;
   }
@@ -1387,13 +1407,13 @@ function ingestHands(res, norm, tMs) {
 function applyHands(tMs) {
   for (const [s, wr, pk, ix] of [["L", 15, 17, 19], ["R", 16, 18, 20]]) {
     const H = HANDS[s];
-    const fresh = settings.upper && tMs - H.t < 300;
+    const fresh = tMs - H.t < 300;
     if (fresh) {
       P[pk].copy(P[wr]).add(H.toPinky);
       P[ix].copy(P[wr]).add(H.toIndex);
       VIS[pk] = VIS[ix] = 1;
     }
-    gripLive[s] = fresh ? H.grip : -1;
+    gripLive[s] = fresh ? H.fingers : null;
   }
 }
 
@@ -1660,7 +1680,7 @@ function drawOverlay(lms) {
   octx.strokeStyle = "#ffe08a";
   octx.fillStyle = "#ffe08a";
   for (const H of [HANDS.L, HANDS.R]) {
-    if (!settings.upper || !H.norm || now - H.t > 300) continue;
+    if (!H.norm || now - H.t > 300) continue;
     octx.beginPath();
     for (const { start, end } of HandLandmarker.HAND_CONNECTIONS) {
       octx.moveTo(H.norm[start].x * w, H.norm[start].y * h);
@@ -1746,8 +1766,9 @@ function handlePose(world, norm, now, hands = null) {
 
 /* ---------- Motion recorder ---------- */
 // A clip stores the filtered landmarks (not robot joint angles), so it can be replayed on any robot.
-// Frame layout: [t(ms), ok(0/1), rootX, x0,y0,z0 … x32,y32,z32, vis0 … vis32, gripL, gripR, lift]
-// (older clips: 135 numbers without grip, 137 without lift)
+// Frame layout: [t(ms), ok(0/1), rootX, x0,y0,z0 … x32,y32,z32, vis0 … vis32, gripL, gripR, lift,
+//                thumbL, indexL, middleL, ringL, pinkyL, thumbR … pinkyR]   (finger curls, -1 = none)
+// (older clips: 135 numbers without grip, 137 without lift, 138 without separate fingers)
 const MAX_REC_MS = 3 * 60 * 1000;
 const round3 = (v) => Math.round(v * 1000) / 1000;
 const fmtTime = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -1763,8 +1784,10 @@ const recorder = {
     const f = [Math.round(t), bodyOk ? 1 : 0, round3(rootXTarget)];
     for (let i = 0; i < 33; i++) f.push(round3(P[i].x), round3(P[i].y), round3(P[i].z));
     for (let i = 0; i < 33; i++) f.push(Math.round(VIS[i] * 100) / 100);
-    f.push(Math.round(gripLive.L * 100) / 100, Math.round(gripLive.R * 100) / 100);   // claw grip, -1 = none
+    const avg = (a) => a ? Math.round((a.reduce((x, y) => x + y, 0) / 5) * 100) / 100 : -1;
+    f.push(avg(gripLive.L), avg(gripLive.R));                                           // whole-hand grip, -1 = none
     f.push(round3(liftRel));                                                            // jump height (torso lengths)
+    for (const s of ["L", "R"]) for (let i = 0; i < 5; i++) f.push(gripLive[s] ? Math.round(gripLive[s][i] * 100) / 100 : -1);
     this.frames.push(f);
     if (t > MAX_REC_MS) this.finish();
   },
@@ -1811,12 +1834,12 @@ function saveClips() {
 }
 function validClip(c) {
   return c && typeof c.name === "string" && Array.isArray(c.frames) && c.frames.length > 1 &&
-    c.frames.every((f) => Array.isArray(f) && [135, 137, 138].includes(f.length) && f.every(Number.isFinite));
+    c.frames.every((f) => Array.isArray(f) && [135, 137, 138, 148].includes(f.length) && f.every(Number.isFinite));
 }
 
 /* ---------- Playback ---------- */
 const player = {
-  clip: null, pos: 0, playing: false, loop: true, idx: 0, last: 0, grip: { L: -1, R: -1 },
+  clip: null, pos: 0, playing: false, loop: true, idx: 0, last: 0, grip: { L: null, R: null },
   open(clip) {
     if (recorder.active) recorder.finish();
     if (exporter.active) exporter.stop(true);
@@ -1873,8 +1896,12 @@ const player = {
     }
     rootXTarget = lerp(2);
     const near = k < 0.5 ? a : b;
-    this.grip.L = near.length > 135 ? near[135] : -1;
-    this.grip.R = near.length > 135 ? near[136] : -1;
+    // five finger curls (newer clips), else one grip for the whole hand, else nothing
+    for (const [s, gi, fi] of [["L", 135, 138], ["R", 136, 143]]) {
+      if (near.length > 138 && near[fi] >= 0) this.grip[s] = near.slice(fi, fi + 5);
+      else if (near.length > 135 && near[gi] >= 0) this.grip[s] = Array(5).fill(near[gi]);
+      else this.grip[s] = null;
+    }
     liftRel = a.length > 137 ? lerp(137) : 0;
     return near[1] === 1;
   },
@@ -2055,9 +2082,10 @@ function detect(now) {
   fpsCount++;
   if (now - fpsLast > 1000) { fps = Math.round((fpsCount * 1000) / (now - fpsLast)); fpsCount = 0; fpsLast = now; }
   if (res.worldLandmarks?.length) {
-    // fingers only in upper-body mode (hands are big enough there); every other frame to spare the phone
+    // fingers in both modes (in full-body mode the hands must still look big enough to be found);
+    // every other frame to spare the phone
     let hands = null;
-    if (settings.upper && !player.clip) {
+    if (!player.clip) {
       if (!handLm) ensureHandLandmarker();
       else if ((++handFrame & 1) === 0) hands = handLm.detectForVideo(video, now);
     }
@@ -2091,8 +2119,9 @@ function frame() {
   // claw fingers: live grip, recorded grip during playback, otherwise relaxed
   const gripSrc = player.clip ? player.grip : tracking ? gripLive : null;
   for (const s of ["L", "R"]) {
-    const g = window.__gripOverride ?? (gripSrc && gripSrc[s] >= 0 ? gripSrc[s] : REST_GRIP);
-    gripNow[s] += (g - gripNow[s]) * 0.3;
+    const ov = window.__gripOverride;
+    const g = ov != null ? (Array.isArray(ov) ? ov : Array(5).fill(ov)) : gripSrc?.[s] ?? null;
+    for (let i = 0; i < 5; i++) gripNow[s][i] += ((g ? g[i] : REST_GRIP) - gripNow[s][i]) * 0.35;
     setClaw(J["claw" + s], gripNow[s]);
   }
   renderGuide(now);
@@ -2343,7 +2372,7 @@ if (isHosted) {
 // 개발용: 주소 끝에 #debug 를 붙이면 콘솔에서 가짜 포즈를 넣어 볼 수 있음
 if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; handlePose(world, norm, performance.now(), hands); };
-  window.__grip = () => ({ ...gripNow });
+  window.__grip = () => ({ L: gripNow.L.map((v) => +v.toFixed(2)), R: gripNow.R.map((v) => +v.toFixed(2)) });
   window.__rootY = () => +root.position.y.toFixed(3);
   window.__heights = () => { root.updateMatrixWorld(true); const y = (n) => +J[n].getWorldPosition(new THREE.Vector3()).y.toFixed(3); return { pelvis: y("pelvis"), foot: Math.min(y("toeL"), y("heelL"), y("toeR"), y("heelR")) }; };
   window.__lookAt = (joint, dist = 0.45, dir = [0.25, 0.12, 1]) => {   // move the camera close to a joint
