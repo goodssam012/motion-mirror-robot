@@ -200,6 +200,16 @@
   #guide strong { font: 600 16px/1.3 var(--font-body); color: var(--warn); }
   #guide span { font-size: 13px; line-height: 1.5; }
   #guide em { font-style: normal; font-size: 11px; color: var(--muted); }
+  #hello {
+    position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 116px); transform: translateX(-50%);
+    display: grid; gap: 2px; text-align: center; padding: 12px 22px; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--accent); color: var(--fg);
+    animation: helloIn 0.35s ease-out;
+  }
+  #hello b { font: 600 16px/1.3 var(--font-body); color: var(--accent); }
+  #hello span { font-size: 14px; }
+  #hello em { font-style: normal; font-weight: 700; }
+  @keyframes helloIn { from { opacity: 0; transform: translate(-50%, -8px); } }
   @keyframes guidePulse { 50% { opacity: 0.45; } }
   @media (prefers-reduced-motion: reduce) { #guide svg { animation: none; } }
 
@@ -278,6 +288,7 @@
     <h2>설정</h2>
     <div class="toggles">
       <button id="btnUpper" type="button" aria-pressed="false"><b>상반신 모드</b><small>앉아서 상체만 보여도 따라 움직임</small></button>
+      <button id="btnAuto" type="button" aria-pressed="true"><b>사람마다 로봇 바꾸기</b><small>새로운 사람이 오면 로봇이 랜덤으로 바뀜</small></button>
       <button id="btnMirror" type="button" aria-pressed="true"><b>거울 모드</b><small>로봇이 거울처럼 움직임</small></button>
       <button id="btnMove" type="button" aria-pressed="true"><b>이동 따라가기</b><small>좌우로 걸으면 로봇도 이동</small></button>
       <button id="btnFlip" type="button"><b>카메라 전환</b><small>전면 / 후면 카메라</small></button>
@@ -325,6 +336,7 @@
 
   <div id="msg" hidden></div>
 
+  <div id="hello" role="status" aria-live="polite" hidden></div>
   <div id="guide" role="status" aria-live="polite" hidden>
     <svg viewBox="0 0 64 80" width="52" height="65" aria-hidden="true">
       <rect x="3" y="3" width="58" height="74" rx="6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-dasharray="6 5"/>
@@ -380,7 +392,7 @@ function showMsg(html) { msgEl.innerHTML = html; msgEl.hidden = false; }
 function hideMsg() { msgEl.hidden = true; }
 
 /* ---------- Settings ---------- */
-const settings = { mirror: true, follow: true, facing: "user", model: "lite", upper: false };
+const settings = { mirror: true, follow: true, facing: "user", model: "lite", upper: false, autoRobot: true };
 
 /* ---------- 3D scene ---------- */
 const stage = $("stage");
@@ -1760,8 +1772,118 @@ function handlePose(world, norm, now, hands = null) {
   if (hands) ingestHands(hands, norm, now);
   applyHands(now);
   updateFraming(checkFraming(norm), now);
+  trackPerson(world, norm, now);
   drawOverlay(norm);
   recorder.capture(now);
+}
+
+/* ---------- New person → random robot ---------- */
+// When someone new steps in front of the camera the robot changes to a random one, so every visitor
+// gets their own character. People are told apart by the colour of their top and trousers (sampled
+// from the video over the torso and thighs) and by their shoulder-to-torso proportion. The same
+// person stepping out and back in keeps their robot.
+const AUTO_KEY = "motion-mirror-auto";
+const ABSENT_MS = 1200;          // nobody in frame this long → whoever comes next may be someone else
+const SAME_MAX = 0.5;            // signature distance below this = the same person
+const sigCanvas = document.createElement("canvas");
+sigCanvas.width = 64; sigCanvas.height = 48;
+const sigCtx = sigCanvas.getContext("2d", { willReadFrequently: true });
+const person = { sig: null, lastSeen: -1e9, samples: [], frame: 0, session: null, strikes: 0 };
+
+// average colour (r, g, b in 0..1) at image points given in normalised coordinates
+function sampleColors(img, pts) {
+  const W = sigCanvas.width, H = sigCanvas.height;
+  let r = 0, g = 0, b = 0, n = 0;
+  for (const { x, y } of pts) {
+    if (x < 0 || x > 1 || y < 0 || y > 1) continue;
+    const i = (Math.min(H - 1, Math.floor(y * H)) * W + Math.min(W - 1, Math.floor(x * W))) * 4;
+    r += img[i]; g += img[i + 1]; b += img[i + 2]; n++;
+  }
+  return n >= 4 ? [r / n / 255, g / n / 255, b / n / 255] : null;
+}
+function personSignature(world, norm) {
+  if (window.__fakeSig) return window.__fakeSig;            // debug hook (no camera in tests)
+  if (!video.videoWidth) return null;
+  const vis = (i) => (norm[i].visibility ?? 1) > VIS_MIN;
+  if (!vis(11) || !vis(12)) return null;
+  sigCtx.drawImage(video, 0, 0, sigCanvas.width, sigCanvas.height);
+  const img = sigCtx.getImageData(0, 0, sigCanvas.width, sigCanvas.height).data;
+  const lerp2 = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const hips = vis(23) && vis(24);
+  const sw = Math.hypot(norm[11].x - norm[12].x, norm[11].y - norm[12].y);
+  // torso quad: shoulders on top, hips (or a box below the shoulders) at the bottom; sample its middle
+  const bl = hips ? norm[23] : { x: norm[11].x, y: norm[11].y + sw * 0.9 };
+  const br = hips ? norm[24] : { x: norm[12].x, y: norm[12].y + sw * 0.9 };
+  const torsoPts = [];
+  for (const v of [0.25, 0.45, 0.65, 0.85]) for (const u of [0.3, 0.43, 0.57, 0.7])
+    torsoPts.push(lerp2(lerp2(norm[11], norm[12], u), lerp2(bl, br, u), v));
+  const torso = sampleColors(img, torsoPts);
+  if (!torso) return null;
+  // thighs: points along hip → knee
+  let legs = null;
+  if (hips && vis(25) && vis(26)) {
+    const legPts = [];
+    for (const t of [0.2, 0.4, 0.6]) legPts.push(lerp2(norm[23], norm[25], t), lerp2(norm[24], norm[26], t));
+    legs = sampleColors(img, legPts);
+  }
+  let ratio = null;
+  if (hips) {
+    const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 });
+    ratio = d(world[11], world[12]) / Math.max(d(mid(world[11], world[12]), mid(world[23], world[24])), 1e-3);
+  }
+  return { torso, legs, ratio };
+}
+// colour difference that cares mostly about hue (lighting changes brightness more than hue)
+function colorDist(a, b) {
+  const sa = a[0] + a[1] + a[2] + 1e-3, sb = b[0] + b[1] + b[2] + 1e-3;
+  const hue = Math.hypot(a[0] / sa - b[0] / sb, a[1] / sa - b[1] / sb) * Math.min(1, Math.min(sa, sb) / 0.6);
+  return hue * 6 + (Math.abs(sa - sb) / 3) * 1.5;
+}
+function sigDist(a, b) {
+  let d = colorDist(a.torso, b.torso);
+  if (a.legs && b.legs) d = Math.max(d, colorDist(a.legs, b.legs) * 0.8);
+  if (a.ratio && b.ratio) d += Math.abs(a.ratio - b.ratio) * 2;
+  return d;
+}
+function averageSig(list) {
+  const avg = (key) => {
+    const xs = list.map((s) => s[key]).filter(Boolean);
+    if (!xs.length) return null;
+    return Array.isArray(xs[0]) ? xs[0].map((_, i) => xs.reduce((t, x) => t + x[i], 0) / xs.length) : xs.reduce((t, x) => t + x, 0) / xs.length;
+  };
+  return { torso: avg("torso"), legs: avg("legs"), ratio: avg("ratio") };
+}
+function trackPerson(world, norm, now) {
+  const gap = now - person.lastSeen;
+  person.lastSeen = now;
+  if (gap > ABSENT_MS) Object.assign(person, { samples: [], session: null, strikes: 0, frame: 0 });
+  if (!settings.autoRobot || ++person.frame % 4 || !bodyOk) return;   // measure every 4th frame, once framed
+  const sig = personSignature(world, norm);
+  if (!sig) return;
+  if (!person.session) {
+    // who is this? average a few looks, then compare with the previous person
+    person.samples.push(sig);
+    if (person.samples.length < 6) return;
+    person.session = averageSig(person.samples);
+    if (person.sig && sigDist(person.session, person.sig) > SAME_MAX) newPerson();
+    person.sig = person.session;
+    return;
+  }
+  // someone may have swapped in without leaving an empty frame: a clearly different look for a while
+  person.strikes = sigDist(sig, person.session) > SAME_MAX * 1.6 ? person.strikes + 1 : 0;
+  if (person.strikes >= 5) Object.assign(person, { samples: [], session: null, strikes: 0 });
+}
+const helloEl = $("hello");
+let helloTimer = 0;
+function newPerson() {
+  const ids = Object.keys(ROBOTS).filter((id) => id !== robot.id);
+  const id = ids[Math.floor(Math.random() * ids.length)];
+  setRobot(id);
+  helloEl.innerHTML = `<b>새로운 친구 등장!</b><span>오늘의 로봇은 <em style="color:${ROBOTS[id].swatch}">${ROBOTS[id].name}</em></span>`;
+  helloEl.hidden = false;
+  clearTimeout(helloTimer);
+  helloTimer = setTimeout(() => { helloEl.hidden = true; }, 2800);
 }
 
 /* ---------- Motion recorder ---------- */
@@ -2228,6 +2350,16 @@ try {
   if (localStorage.getItem("motion-mirror-upper") === "1") { settings.upper = true; btnUpper.setAttribute("aria-pressed", "true"); }
 } catch {}
 
+const btnAuto = $("btnAuto");
+btnAuto.addEventListener("click", () => {
+  settings.autoRobot = !settings.autoRobot;
+  btnAuto.setAttribute("aria-pressed", String(settings.autoRobot));
+  try { localStorage.setItem(AUTO_KEY, settings.autoRobot ? "1" : "0"); } catch {}
+});
+try {
+  if (localStorage.getItem(AUTO_KEY) === "0") { settings.autoRobot = false; btnAuto.setAttribute("aria-pressed", "false"); }
+} catch {}
+
 /* ---------- Record button ---------- */
 $("btnRec").addEventListener("click", async () => {
   if (recorder.active) { recorder.finish(); return; }
@@ -2372,6 +2504,7 @@ if (isHosted) {
 // 개발용: 주소 끝에 #debug 를 붙이면 콘솔에서 가짜 포즈를 넣어 볼 수 있음
 if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; handlePose(world, norm, performance.now(), hands); };
+  window.__person = () => ({ robot: robot.id, sig: person.sig, session: !!person.session, strikes: person.strikes });
   window.__grip = () => ({ L: gripNow.L.map((v) => +v.toFixed(2)), R: gripNow.R.map((v) => +v.toFixed(2)) });
   window.__rootY = () => +root.position.y.toFixed(3);
   window.__heights = () => { root.updateMatrixWorld(true); const y = (n) => +J[n].getWorldPosition(new THREE.Vector3()).y.toFixed(3); return { pelvis: y("pelvis"), foot: Math.min(y("toeL"), y("heelL"), y("toeR"), y("heelR")) }; };
