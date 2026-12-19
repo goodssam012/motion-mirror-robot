@@ -1236,10 +1236,12 @@ let savedRobot = DEFAULT_ROBOT;
 try { savedRobot = localStorage.getItem(ROBOT_KEY) || DEFAULT_ROBOT; } catch {}
 let robot = buildRobot(savedRobot);
 let root = robot.root, J = robot.J;
+let actors = [null, null], cur = null;   // one actor per tracked person (see "Two people, two robots")
 scene.add(root);
 
 function setRobot(id) {
   if (id === robot.id) return;
+  const primary = !cur || cur === actors[0];
   const next = buildRobot(id);
   // carry the current pose over so the swap is seamless
   for (const k of Object.keys(J)) if (J[k].isObject3D && next.J[k]?.isObject3D) next.J[k].quaternion.copy(J[k].quaternion);
@@ -1248,12 +1250,15 @@ function setRobot(id) {
   disposeRobot(robot);
   // reframe the camera around the new robot's height
   const focus = (D) => D.focusY ?? D.hipH;            // camera height; big-headed robots look higher
-  const k = focus(next.D) / focus(robot.D);
-  const offset = camera.position.clone().sub(controls.target).multiplyScalar(THREE.MathUtils.clamp(k, 0.75, 1.35));
-  controls.target.y = focus(next.D);
-  camera.position.copy(controls.target).add(offset);
+  if (primary) {
+    const k = focus(next.D) / focus(robot.D);
+    const offset = camera.position.clone().sub(controls.target).multiplyScalar(THREE.MathUtils.clamp(k, 0.75, 1.35));
+    controls.target.y = focus(next.D);
+    camera.position.copy(controls.target).add(offset);
+  }
   robot = next; root = next.root; J = next.J;
   scene.add(root);
+  if (!primary) return;
   try { localStorage.setItem(ROBOT_KEY, robot.id); } catch {}
   renderRobotPicker();
 }
@@ -1277,8 +1282,8 @@ class OneEuro {
     return this.x;
   }
 }
-const filters = Array.from({ length: 33 * 3 }, () => new OneEuro());
-const rootXFilter = new OneEuro(0.8, 0.8);
+let filters = Array.from({ length: 33 * 3 }, () => new OneEuro());
+let rootXFilter = new OneEuro(0.8, 0.8);
 function resetFilters() { filters.forEach((f) => f.reset()); rootXFilter.reset(); }
 
 // Left/right landmark swap used for mirror mode
@@ -1286,8 +1291,8 @@ const SWAP = Array.from({ length: 33 }, (_, i) => i);
 for (const [a, b] of [[1, 4], [2, 5], [3, 6], [7, 8], [9, 10]]) { SWAP[a] = b; SWAP[b] = a; }
 for (let i = 11; i <= 31; i += 2) { SWAP[i] = i + 1; SWAP[i + 1] = i; }
 
-const P = Array.from({ length: 33 }, () => new THREE.Vector3());
-const VIS = new Float32Array(33);
+let P = Array.from({ length: 33 }, () => new THREE.Vector3());
+let VIS = new Float32Array(33);
 let poseTime = -1e9;
 let rootXTarget = 0;
 
@@ -1319,7 +1324,7 @@ function ingestPose(world, norm, tMs) {
 // keeps the feet down, so it never counts as a jump (the legs and the foot ground-lock handle squats).
 // The rise is kept in torso lengths so it replays at the right size on any robot.
 let liftRel = 0;                           // height of the lowest foot above the floor, in torso lengths
-const jump = { floor: null, torso: 0, t: 0 };
+let jump = { floor: null, torso: 0, t: 0 };
 const JUMP_DEADZONE = 0.08;                // ignore rises under 8% of torso length (noise, heel raises)
 const FOOT_PTS = [27, 28, 29, 30, 31, 32];
 function trackJump(norm, tMs) {
@@ -1346,19 +1351,19 @@ const REST_GRIP = 0.2;                     // relaxed, slightly curled fingers w
 const restFingers = () => [REST_GRIP, REST_GRIP, REST_GRIP, REST_GRIP, REST_GRIP];
 let handLm = null, handLoading = null, handFrame = 0;
 // latest hand-model measurement per robot side; palm vectors are in three.js space relative to the wrist
-const HANDS = {
+let HANDS = {
   L: { t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
   R: { t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
 };
 // five finger curls per robot side [thumb, index, middle, ring, pinky]; null = no fresh hand data
-const gripLive = { L: null, R: null };
-const gripNow = { L: restFingers(), R: restFingers() };
+let gripLive = { L: null, R: null };
+let gripNow = { L: restFingers(), R: restFingers() };
 
 function ensureHandLandmarker() {
   if (handLm || handLoading || !vision) return;
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: HAND_MODEL, delegate },
-    runningMode: "VIDEO", numHands: 2,
+    runningMode: "VIDEO", numHands: 4,
     minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
   });
   handLoading = HandLandmarker.createFromOptions(vision, opts("GPU"))
@@ -1597,7 +1602,7 @@ async function loadLandmarker(variant) {
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_URL(variant), delegate },
     runningMode: "VIDEO",
-    numPoses: 1,
+    numPoses: 2,
     minPoseDetectionConfidence: 0.5,
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
@@ -1666,12 +1671,17 @@ function stop() {
   setStatus("대기 중", "idle");
 }
 
-function drawOverlay(lms) {
+// people: [{ norm, ok }] — one skeleton per tracked person (red while not fully in frame)
+function drawOverlay(people) {
   const w = overlay.width, h = overlay.height;
   octx.clearRect(0, 0, w, h);
-  if (!lms) return;
+  if (!people?.length) return;
+  for (const { norm: lms, ok } of people) drawSkeleton(lms, ok, w, h);
+  drawHands(w, h);
+}
+function drawSkeleton(lms, ok, w, h) {
   octx.lineWidth = Math.max(2, w / 200);
-  octx.strokeStyle = bodyOk ? "#4fd1c5" : "#ef6f6c";
+  octx.strokeStyle = ok ? "#4fd1c5" : "#ef6f6c";
   octx.beginPath();
   for (const { start, end } of PoseLandmarker.POSE_CONNECTIONS) {
     const a = lms[start], b = lms[end];
@@ -1687,12 +1697,15 @@ function drawOverlay(lms) {
     octx.arc(p.x * w, p.y * h, Math.max(2.5, w / 150), 0, Math.PI * 2);
     octx.fill();
   }
-  // finger joints from the hand model (upper-body mode)
+}
+// finger joints from the hand model, for every tracked person
+function drawHands(w, h) {
   const now = performance.now();
   octx.lineWidth = Math.max(1.5, w / 320);
   octx.strokeStyle = "#ffe08a";
   octx.fillStyle = "#ffe08a";
-  for (const H of [HANDS.L, HANDS.R]) {
+  const sets = actors.filter(Boolean).map((a) => (a === cur ? HANDS : a.HANDS));
+  for (const H of sets.flatMap((S) => [S.L, S.R])) {
     if (!H.norm || now - H.t > 300) continue;
     octx.beginPath();
     for (const { start, end } of HandLandmarker.HAND_CONNECTIONS) {
@@ -1768,14 +1781,13 @@ function renderGuide(now) {
 }
 
 function handlePose(world, norm, now, hands = null) {
-  if (player.clip) { drawOverlay(norm); return; }   // playback owns the robot; ignore the live camera
+  if (player.clip) return;                         // playback owns the robot; ignore the live camera
   ingestPose(world, norm, now);
   if (hands) ingestHands(hands, norm, now);
   applyHands(now);
   updateFraming(checkFraming(norm), now);
   trackPerson(world, norm, now);
-  drawOverlay(norm);
-  recorder.capture(now);
+  if (cur === actors[0]) recorder.capture(now);    // recordings follow the first person
 }
 
 /* ---------- New person → random robot ---------- */
@@ -1789,7 +1801,7 @@ const SAME_MAX = 0.5;            // signature distance below this = the same per
 const sigCanvas = document.createElement("canvas");
 sigCanvas.width = 64; sigCanvas.height = 48;
 const sigCtx = sigCanvas.getContext("2d", { willReadFrequently: true });
-const person = { sig: null, lastSeen: -1e9, samples: [], frame: 0, session: null, strikes: 0 };
+let person = { sig: null, lastSeen: -1e9, samples: [], frame: 0, session: null, strikes: 0 };
 
 // average colour (r, g, b in 0..1) at image points given in normalised coordinates
 function sampleColors(img, pts) {
@@ -1877,15 +1889,116 @@ function trackPerson(world, norm, now) {
 }
 const helloEl = $("hello");
 let helloTimer = 0;
-function newPerson() {
-  const ids = Object.keys(ROBOTS).filter((id) => id !== robot.id);
-  const id = ids[Math.floor(Math.random() * ids.length)];
-  setRobot(id);
-  helloEl.innerHTML = `<b>새로운 친구 등장!</b><span>오늘의 로봇은 <em style="color:${ROBOTS[id].swatch}">${ROBOTS[id].name}</em></span>`;
+function showHello(title, id) {
+  helloEl.innerHTML = `<b>${title}</b><span>오늘의 로봇은 <em style="color:${ROBOTS[id].swatch}">${ROBOTS[id].name}</em></span>`;
   helloEl.hidden = false;
   clearTimeout(helloTimer);
   helloTimer = setTimeout(() => { helloEl.hidden = true; }, 2800);
 }
+function newPerson() {
+  const taken = new Set(actors.filter(Boolean).map((a) => robotOf(a).id));
+  const ids = Object.keys(ROBOTS).filter((id) => !taken.has(id));
+  const id = ids[Math.floor(Math.random() * ids.length)];
+  setRobot(id);
+  showHello("새로운 친구 등장!", id);
+}
+/* ---------- Two people, two robots ---------- */
+// Up to two people are tracked at once. Each one gets an "actor": its own robot and its own copy of
+// every piece of per-person tracking state. The module-level variables (P, VIS, robot, J, filters …)
+// always hold the actor being worked on, and useActor() swaps them. Between frames actor 0 is loaded,
+// so the robot picker, the recorder and the player all work on it.
+// Actor 0 is the person seen first. People are matched to actors every frame by where they stand in
+// the image, so a second person walking in never takes over the first person's robot.
+function freshState() {
+  const hand = () => ({ t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null });
+  return {
+    filters: Array.from({ length: 33 * 3 }, () => new OneEuro()), rootXFilter: new OneEuro(0.8, 0.8),
+    P: Array.from({ length: 33 }, () => new THREE.Vector3()), VIS: new Float32Array(33),
+    poseTime: -1e9, rootXTarget: 0, liftRel: 0, jump: { floor: null, torso: 0, t: 0 }, liftNow: 0,
+    HANDS: { L: hand(), R: hand() }, gripLive: { L: null, R: null }, gripNow: { L: restFingers(), R: restFingers() },
+    bodyOk: false, okStart: 0, badStart: 0, guideKey: "none",
+    person: { sig: null, lastSeen: -1e9, samples: [], frame: 0, session: null, strikes: 0 },
+  };
+}
+function saveActor(a) {
+  Object.assign(a, { robot, root, J, filters, rootXFilter, P, VIS, poseTime, rootXTarget, liftRel, jump, liftNow,
+    HANDS, gripLive, gripNow, bodyOk, okStart, badStart, guideKey, person });
+}
+function loadActor(a) {
+  ({ robot, root, J, filters, rootXFilter, P, VIS, poseTime, rootXTarget, liftRel, jump, liftNow,
+    HANDS, gripLive, gripNow, bodyOk, okStart, badStart, guideKey, person } = a);
+}
+function useActor(a) {
+  if (cur === a) return;
+  if (cur) saveActor(cur);
+  loadActor(a);
+  cur = a;
+}
+const robotOf = (a) => (a === cur ? robot : a.robot);
+actors[0] = { seen: -1e9, center: null };
+saveActor(actors[0]);
+cur = actors[0];
+
+function spawnActor() {
+  const taken = new Set(actors.filter(Boolean).map((a) => robotOf(a).id));
+  const ids = Object.keys(ROBOTS).filter((id) => !taken.has(id));
+  const id = ids[Math.floor(Math.random() * ids.length)];
+  const r = buildRobot(id);
+  r.root.position.x = 1;
+  scene.add(r.root);
+  showHello("두 번째 친구 등장!", id);
+  return { ...freshState(), robot: r, root: r.root, J: r.J, seen: -1e9, center: null };
+}
+function despawnSecond() {
+  const a = actors[1];
+  if (!a || cur === a) return;
+  scene.remove(a.root);
+  disposeRobot(a.robot);
+  actors[1] = null;
+}
+// where a person stands in the image: middle of the shoulders and hips that are visible
+function bodyCenter(norm) {
+  let x = 0, y = 0, n = 0;
+  for (const i of [11, 12, 23, 24]) if ((norm[i].visibility ?? 1) > VIS_MIN) { x += norm[i].x; y += norm[i].y; n++; }
+  return n ? { x: x / n, y: y / n } : { x: norm[0].x, y: norm[0].y };
+}
+const NEAR = 0.3;        // a person moves less than this (in image widths) between frames
+const MIN_GAP = 1.0;     // metres between the two robots on stage
+const ALIVE_MS = 700;    // an actor not seen for this long has a free slot
+function assignPeople(list, now) {
+  const alive = [0, 1].map((k) => !!(actors[k]?.center && now - actors[k].seen < ALIVE_MS));
+  const dist = (k, d) => Math.hypot(d.c.x - actors[k].center.x, d.c.y - actors[k].center.y);
+  const dets = list.slice(0, 2);
+  if (dets.length === 1) {
+    const d = dets[0];
+    const near = [0, 1].filter((k) => alive[k] && dist(k, d) < NEAR).sort((a, b) => dist(a, d) - dist(b, d));
+    if (near.length) return [[near[0], d]];
+    if (!alive[0]) return [[0, d]];
+    if (!alive[1]) return [[1, d]];
+    return [[dist(0, d) <= dist(1, d) ? 0 : 1, d]];
+  }
+  // two people: pick the pairing that moves everyone the least (an empty slot costs as much as a far match)
+  const cost = (k, d) => (alive[k] ? dist(k, d) : NEAR);
+  const [d0, d1] = dets;
+  return cost(0, d0) + cost(1, d1) <= cost(0, d1) + cost(1, d0) ? [[0, d0], [1, d1]] : [[0, d1], [1, d0]];
+}
+// one camera frame: every detected person goes to their actor
+function processPeople(list, now, hands = null) {
+  if (player.clip) { drawOverlay(list.slice(0, 1).map((d) => ({ norm: d.norm, ok: true }))); return; }
+  for (const d of list) d.c = bodyCenter(d.norm);
+  for (const [k, d] of assignPeople(list, now)) {
+    if (!actors[k]) actors[k] = spawnActor();
+    const a = actors[k];
+    useActor(a);
+    a.seen = now;
+    a.center = d.c;
+    d.actor = a;
+    handlePose(d.world, d.norm, now, hands);
+  }
+  useActor(actors[0]);
+  drawOverlay(list.map((d) => ({ norm: d.norm, ok: d.actor ? (d.actor === cur ? bodyOk : d.actor.bodyOk) : false })));
+}
+
 
 /* ---------- Motion recorder ---------- */
 // A clip stores the filtered landmarks (not robot joint angles), so it can be replayed on any robot.
@@ -2212,13 +2325,20 @@ function detect(now) {
       if (!handLm) ensureHandLandmarker();
       else if ((++handFrame & 1) === 0) hands = handLm.detectForVideo(video, now);
     }
-    handlePose(res.worldLandmarks[0], res.landmarks[0], now, hands);
+    processPeople(res.landmarks.map((norm, i) => ({ norm, world: res.worldLandmarks[i] })), now, hands);
+    const two = actors[1] && now - actors[1].seen < 300 && actors[1].bodyOk;
     if (player.clip) setStatus("녹화 재생 중", "track");
-    else if (bodyOk) setStatus(`${recorder.active ? "녹화 중" : "추적 중"} · ${fps} fps`, "track");
+    else if (bodyOk || two) setStatus(`${recorder.active ? "녹화 중" : "추적 중"}${res.landmarks.length > 1 ? " · 2명" : ""} · ${fps} fps`, "track");
     else setStatus(settings.upper ? "상반신이 보이지 않음" : "전신이 보이지 않음", "lost");
   } else {
     drawOverlay(null);
-    if (now - poseTime > 500) { resetFilters(); bodyOk = false; okStart = 0; setStatus("사람이 보이지 않습니다", "lost"); }
+    for (const a of actors) {
+      if (!a) continue;
+      useActor(a);
+      if (now - poseTime > 500) { resetFilters(); bodyOk = false; okStart = 0; }
+    }
+    useActor(actors[0]);
+    if (now - poseTime > 500) setStatus("사람이 보이지 않습니다", "lost");
   }
 }
 
@@ -2228,29 +2348,49 @@ function frame() {
   requestAnimationFrame(frame);
   const now = performance.now();
   detect(now);
-  let tracking, upper;
-  if (player.clip) {
-    tracking = player.update(now);
-    upper = player.clip.upper;
-    if (now - lastPlayerUi > 200) { renderPlayer(); lastPlayerUi = now; }
-  } else {
-    tracking = running && now - poseTime < 500 && bodyOk;
-    upper = settings.upper;
-    if (recorder.active && now - lastPlayerUi > 500) { renderRecButton(now); lastPlayerUi = now; }
+  // with two people on stage both robots stand where their person stands, so they never overlap
+  const two = !player.clip && actors[1] && now - actors[1].seen < 1500;
+  for (const a of actors) {
+    if (!a) continue;
+    useActor(a);
+    const primary = a === actors[0];
+    let tracking, upper = settings.upper;
+    if (primary && player.clip) {
+      tracking = player.update(now);
+      upper = player.clip.upper;
+      if (now - lastPlayerUi > 200) { renderPlayer(); lastPlayerUi = now; }
+    } else {
+      tracking = !player.clip && running && now - poseTime < 500 && bodyOk;
+      if (primary && recorder.active && now - lastPlayerUi > 500) { renderRecButton(now); lastPlayerUi = now; }
+    }
+    if (!primary) {
+      root.visible = !!two;
+      if (!root.visible) continue;
+    }
+    if (tracking) applyPose(upper); else idlePose(clock.getElapsedTime());
+    // fingers: live tracking, recorded during playback, otherwise relaxed
+    const gripSrc = primary && player.clip ? player.grip : tracking ? gripLive : null;
+    for (const s of ["L", "R"]) {
+      const ov = window.__gripOverride;
+      const g = ov != null ? (Array.isArray(ov) ? ov : Array(5).fill(ov)) : gripSrc?.[s] ?? null;
+      for (let i = 0; i < 5; i++) gripNow[s][i] += ((g ? g[i] : REST_GRIP) - gripNow[s][i]) * 0.35;
+      setClaw(J["claw" + s], gripNow[s]);
+    }
+    if (primary) {
+      if (two && actors[1].bodyOk) guideEl.hidden = true;   // someone is being followed: no framing nag
+      else renderGuide(now);
+    }
+    let tx = tracking && (settings.follow || two) ? THREE.MathUtils.clamp(rootXTarget, -2, 2) : two ? root.position.x : 0;
+    if (!primary) {
+      // keep the second robot at least MIN_GAP from the first one (the first person's robot never moves aside)
+      const x0 = actors[0].root.position.x, side = Math.sign(tx - x0) || 1;
+      if (Math.abs(tx - x0) < MIN_GAP) tx = x0 + side * MIN_GAP;
+    }
+    root.position.x += (tx - root.position.x) * 0.15;
+    groundLock(tracking && !upper ? liftRel * (robot.D.chestY + robot.D.shoulderY) * 1.1 : 0);
   }
-  if (tracking) applyPose(upper); else idlePose(clock.getElapsedTime());
-  // claw fingers: live grip, recorded grip during playback, otherwise relaxed
-  const gripSrc = player.clip ? player.grip : tracking ? gripLive : null;
-  for (const s of ["L", "R"]) {
-    const ov = window.__gripOverride;
-    const g = ov != null ? (Array.isArray(ov) ? ov : Array(5).fill(ov)) : gripSrc?.[s] ?? null;
-    for (let i = 0; i < 5; i++) gripNow[s][i] += ((g ? g[i] : REST_GRIP) - gripNow[s][i]) * 0.35;
-    setClaw(J["claw" + s], gripNow[s]);
-  }
-  renderGuide(now);
-  const tx = tracking && settings.follow ? THREE.MathUtils.clamp(rootXTarget, -2, 2) : 0;
-  root.position.x += (tx - root.position.x) * 0.15;
-  groundLock(tracking && !upper ? liftRel * (robot.D.chestY + robot.D.shoulderY) * 1.1 : 0);
+  useActor(actors[0]);
+  if (actors[1] && now - actors[1].seen > 5000) despawnSecond();   // second person gone for good
   controls.update();
   renderer.render(scene, camera);
   exporter.tick(now);                    // must run right after render so the WebGL frame is still readable
@@ -2504,7 +2644,9 @@ if (isHosted) {
 
 // 개발용: 주소 끝에 #debug 를 붙이면 콘솔에서 가짜 포즈를 넣어 볼 수 있음
 if (location.hash === "#debug") {
-  window.__feedPose = (world, norm = world, hands = null) => { running = true; handlePose(world, norm, performance.now(), hands); };
+  window.__feedPose = (world, norm = world, hands = null) => { running = true; processPeople([{ world, norm }], performance.now(), hands); };
+  window.__feedPeople = (list, hands = null) => { running = true; processPeople(list, performance.now(), hands); };
+  window.__actors = () => actors.map((a) => a && { robot: robotOf(a).id, x: +(a === cur ? root : a.root).position.x.toFixed(2), visible: (a === cur ? root : a.root).visible, seen: Math.round(performance.now() - a.seen) });
   window.__person = () => ({ robot: robot.id, sig: person.sig, session: !!person.session, strikes: person.strikes });
   window.__grip = () => ({ L: gripNow.L.map((v) => +v.toFixed(2)), R: gripNow.R.map((v) => +v.toFixed(2)) });
   window.__rootY = () => +root.position.y.toFixed(3);
