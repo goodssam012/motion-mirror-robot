@@ -200,6 +200,22 @@
   #guide strong { font: 600 16px/1.3 var(--font-body); color: var(--warn); }
   #guide span { font-size: 13px; line-height: 1.5; }
   #guide em { font-style: normal; font-size: 11px; color: var(--muted); }
+  #meter {
+    position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); top: calc(env(safe-area-inset-top, 0px) + 112px);
+    width: 236px; padding: 10px 12px; border-radius: 12px; pointer-events: none;
+    background: var(--panel); border: 1px solid var(--line);
+    font: 12px/1.6 var(--font-ui); font-variant-numeric: tabular-nums;
+  }
+  #meter h3 { margin: 0 0 2px; font: 600 11px/1.4 var(--font-ui); color: var(--muted); letter-spacing: 0.06em; }
+  #meter .row { display: flex; justify-content: space-between; gap: 8px; }
+  #meter .row > span:first-child { color: var(--muted); }
+  #meter small { font-size: 10px; }
+  #meter hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+  #meter .total { margin-top: 2px; font-weight: 700; font-size: 13px; }
+  #meter .total > span:first-child { color: var(--fg); }
+  #meter .good { color: var(--track); }
+  #meter .ok { color: var(--accent); }
+  #meter .bad { color: var(--warn); }
   #hello {
     position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 116px); transform: translateX(-50%);
     display: grid; gap: 2px; text-align: center; padding: 12px 22px; border-radius: 12px;
@@ -289,6 +305,7 @@
     <div class="toggles">
       <button id="btnUpper" type="button" aria-pressed="false"><b>상반신 모드</b><small>앉아서 상체만 보여도 따라 움직임</small></button>
       <button id="btnAuto" type="button" aria-pressed="true"><b>사람마다 로봇 바꾸기</b><small>새로운 사람이 오면 로봇이 랜덤으로 바뀜</small></button>
+      <button id="btnMeter" type="button" aria-pressed="false"><b>속도 측정 표시</b><small>처리 속도와 지연 시간을 화면에 표시</small></button>
       <button id="btnMirror" type="button" aria-pressed="true"><b>거울 모드</b><small>로봇이 거울처럼 움직임</small></button>
       <button id="btnMove" type="button" aria-pressed="true"><b>이동 따라가기</b><small>좌우로 걸으면 로봇도 이동</small></button>
       <button id="btnFlip" type="button"><b>카메라 전환</b><small>전면 / 후면 카메라</small></button>
@@ -336,6 +353,7 @@
 
   <div id="msg" hidden></div>
 
+  <div id="meter" hidden aria-label="속도 측정"></div>
   <div id="hello" role="status" aria-live="polite" hidden></div>
   <div id="guide" role="status" aria-live="polite" hidden>
     <svg viewBox="0 0 64 80" width="52" height="65" aria-hidden="true">
@@ -1607,8 +1625,8 @@ async function loadLandmarker(variant) {
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
   });
-  try { landmarker = await PoseLandmarker.createFromOptions(vision, opts("GPU")); }
-  catch (e) { console.warn("GPU delegate failed, using CPU", e); landmarker = await PoseLandmarker.createFromOptions(vision, opts("CPU")); }
+  try { landmarker = await PoseLandmarker.createFromOptions(vision, opts("GPU")); meter.delegate = "GPU"; }
+  catch (e) { console.warn("GPU delegate failed, using CPU", e); landmarker = await PoseLandmarker.createFromOptions(vision, opts("CPU")); meter.delegate = "CPU"; }
 }
 
 async function startCamera() {
@@ -1622,6 +1640,7 @@ async function startCamera() {
   });
   video.srcObject = stream;
   await video.play();
+  watchVideoFrames();
   overlay.width = video.videoWidth;
   overlay.height = video.videoHeight;
   pipEmpty.hidden = true;
@@ -2314,7 +2333,9 @@ $("expCancel").addEventListener("click", () => {
 function detect(now) {
   if (!running || !landmarker || video.readyState < 2 || video.currentTime === lastVideoTime) return;
   lastVideoTime = video.currentTime;
+  const tPose = performance.now();
   const res = landmarker.detectForVideo(video, now);
+  meterAdd("pose", performance.now() - tPose);
   fpsCount++;
   if (now - fpsLast > 1000) { fps = Math.round((fpsCount * 1000) / (now - fpsLast)); fpsCount = 0; fpsLast = now; }
   if (res.worldLandmarks?.length) {
@@ -2323,7 +2344,11 @@ function detect(now) {
     let hands = null;
     if (!player.clip) {
       if (!handLm) ensureHandLandmarker();
-      else if ((++handFrame & 1) === 0) hands = handLm.detectForVideo(video, now);
+      else if ((++handFrame & 1) === 0) {
+        const tHand = performance.now();
+        hands = handLm.detectForVideo(video, now);
+        meterAdd("hand", performance.now() - tHand);
+      }
     }
     processPeople(res.landmarks.map((norm, i) => ({ norm, world: res.worldLandmarks[i] })), now, hands);
     const two = actors[1] && now - actors[1].seen < 300 && actors[1].bodyOk;
@@ -2340,13 +2365,102 @@ function detect(now) {
     useActor(actors[0]);
     if (now - poseTime > 500) setStatus("사람이 보이지 않습니다", "lost");
   }
+  meterAfterDetect(res.landmarks?.length ?? 0);
 }
+
+/* ---------- Speed meter ---------- */
+// Optional panel (설정 → 속도 측정 표시) with live timings over the last second: camera and AI frame
+// rates, model time per frame, and the delay from a movement to the robot. The delay adds the time
+// from camera capture to AI result (measured when the browser reports capture times, otherwise
+// estimated as half a camera frame plus the model times) and the computed lag of the smoothing steps.
+const METER_KEY = "motion-mirror-meter";
+const meterEl = $("meter");
+const meter = {
+  on: false, last: 0, delegate: "-", people: 0,
+  s: { cam: [], ai: [], render: [], pose: [], hand: [], capture: [], filter: [] },
+};
+function meterAdd(key, v = 1, now = performance.now()) { if (meter.on) meter.s[key].push([now, v]); }
+let camMeta = null;
+// counts real camera frames and keeps their capture time (Chrome reports it for camera streams)
+function watchVideoFrames() {
+  if (!("requestVideoFrameCallback" in HTMLVideoElement.prototype) || video.dataset.rvfc) return;
+  video.dataset.rvfc = "1";
+  const cb = (now, meta) => {
+    meterAdd("cam", 1, now);
+    camMeta = meta;
+    video.requestVideoFrameCallback(cb);
+  };
+  video.requestVideoFrameCallback(cb);
+}
+// after each AI frame: capture → result time and the current lag of the One Euro filter
+function meterAfterDetect(peopleCount) {
+  if (!meter.on) return;
+  const t = performance.now();
+  meterAdd("ai", 1, t);
+  meter.people = peopleCount;
+  const cap = camMeta?.captureTime;
+  if (cap && Math.abs(camMeta.mediaTime - video.currentTime) < 0.02 && t - cap > 0 && t - cap < 2000) meterAdd("capture", t - cap, t);
+  if (bodyOk && cur === actors[0]) {
+    // the One Euro filter lags by 1 / (2π·cutoff); its cutoff rises with speed, so use the fastest hand axis
+    let fc = 0;
+    for (const i of [15, 16]) for (let k = 0; k < 3; k++) {
+      const f = filters[i * 3 + k];
+      fc = Math.max(fc, f.minCutoff + f.beta * Math.abs(f.dx));
+    }
+    if (fc > 0) meterAdd("filter", 1000 / (2 * Math.PI * fc), t);
+  }
+}
+const MODEL_NAMES = { lite: "빠름 (Lite)", full: "정확 (Full)", heavy: "최고 정확 (Heavy)" };
+function renderMeter(now) {
+  meter.last = now;
+  const win = (k) => { const a = meter.s[k]; while (a.length && now - a[0][0] > 1000) a.shift(); return a; };
+  const rate = (k) => win(k).length;
+  const avg = (k) => { const a = win(k); return a.length ? a.reduce((t, x) => t + x[1], 0) / a.length : null; };
+  const cam = rate("cam"), ai = rate("ai"), fps = rate("render");
+  const pose = avg("pose"), hand = avg("hand"), cap = avg("capture"), filt = avg("filter");
+  const frameMs = 1000 / Math.max(cam || ai || 30, 1), renderMs = 1000 / Math.max(fps, 1);
+  const toResult = cap ?? (pose != null ? frameMs / 2 + pose + (hand ?? 0) / 2 : null);
+  const show = ((1 - SLERP) / SLERP) * renderMs + renderMs / 2;     // joint easing + waiting for the screen
+  const total = toResult != null ? toResult + (filt ?? 0) + show : null;
+  const ms = (v) => (v == null ? "–" : `${Math.round(v)} ms`);
+  const fpsCls = (v) => (v >= 25 ? "good" : v >= 15 ? "ok" : "bad");
+  const delayCls = (v) => (v < 150 ? "good" : v < 250 ? "ok" : "bad");
+  const row = (label, value, cls = "") => `<div class="row"><span>${label}</span><span class="${cls}">${value}</span></div>`;
+  const live = running && !player.clip;
+  meterEl.innerHTML =
+    `<h3>속도 측정</h3>` +
+    row("AI 모델", `${MODEL_NAMES[settings.model] ?? settings.model} · ${meter.delegate}`) +
+    row("인식된 사람", live ? `${meter.people}명` : "–") +
+    row("카메라", live && cam ? `${cam} fps` : "–", live && cam ? fpsCls(cam) : "") +
+    row("AI 처리", live ? `${ai} fps` : "–", live ? fpsCls(ai) : "") +
+    row("화면", `${fps} fps`, fpsCls(fps)) +
+    `<hr>` +
+    row("자세 인식", live ? ms(pose) : "–") +
+    row("손가락 인식 <small>(2장면에 1번)</small>", live ? ms(hand) : "–") +
+    `<hr><h3>지연 (움직임 → 로봇)</h3>` +
+    row(`카메라 → AI 결과 <small>${cap != null ? "실측" : "추정"}</small>`, live ? ms(toResult) : "–") +
+    row("떨림 방지 필터", live && filt != null ? ms(filt) : "–") +
+    row("관절·화면 표시", ms(show)) +
+    `<div class="row total"><span>합계</span><span class="${live && total != null ? delayCls(total) : ""}">${live ? ms(total) : "시작을 누르세요"}</span></div>`;
+}
+const btnMeter = $("btnMeter");
+function setMeter(on) {
+  meter.on = on;
+  btnMeter.setAttribute("aria-pressed", String(on));
+  meterEl.hidden = !on;
+  if (on) { Object.values(meter.s).forEach((a) => { a.length = 0; }); renderMeter(performance.now()); }
+  try { localStorage.setItem(METER_KEY, on ? "1" : "0"); } catch {}
+}
+btnMeter.addEventListener("click", () => setMeter(!meter.on));
+try { if (localStorage.getItem(METER_KEY) === "1") setMeter(true); } catch {}
 
 /* ---------- Main loop ---------- */
 const clock = new THREE.Clock();
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now();
+  meterAdd("render", 1, now);
+  if (meter.on && now - meter.last > 500) renderMeter(now);
   detect(now);
   // with two people on stage both robots stand where their person stands, so they never overlap
   const two = !player.clip && actors[1] && now - actors[1].seen < 1500;
