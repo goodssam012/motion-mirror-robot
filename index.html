@@ -492,7 +492,7 @@ function taper(parent, len, rTop, rBot, mat, seg = 20) {
   parent.add(mesh(new THREE.CylinderGeometry(rTop, rBot, len, seg), mat, 0, -len / 2, 0));
   parent.add(ball(rBot, mat, 0, -len, 0, 1, 1, 1, seg));
 }
-// Five-finger hand hung on the wrist: a palm block, four fingers (three hinged segments each) and an
+// Four-finger hand hung on the wrist: a palm block, three fingers (three hinged segments each) and an
 // opposing thumb on the palm side near the index finger. setClaw() opens (grip 0) or makes a fist (grip 1).
 // Rest pose: hand hangs down -Y, palm faces the body (-sx on X), index side toward +Z.
 function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = true }) {
@@ -503,7 +503,7 @@ function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = tru
     : mesh(new THREE.BoxGeometry(bw, bh, bd), mat, x, y, z);
   w.add(box(px, palmL, pz, shell, 0, -palmL / 2 - 0.01, 0));
   const baseY = -palmL - 0.01, len = D.hand * 0.78;
-  const fw = pz * 0.22, ft = px * 0.62;              // finger width (Z) and thickness (X)
+  const fw = pz * 0.28, ft = px * 0.66;              // finger width (Z) and thickness (X)
   const digits = [];
   // a chain of hinged segments hanging down -Y from `base`
   const chain = (base, l, parts, width) => {
@@ -518,23 +518,24 @@ function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = tru
     });
     return nodes;
   };
-  // index → pinky along the palm edge, slightly fanned
-  [[0.375, 0.92], [0.125, 1], [-0.125, 0.95], [-0.375, 0.78]].forEach(([zf, lf], i) => {
+  // three fingers along the palm edge, slightly fanned. Each follows tracked finger(s) by index
+  // [thumb 0, index 1, middle 2, ring 3, pinky 4]: the outer one takes ring and pinky together.
+  [[0.33, 0.95, [1]], [0, 1, [2]], [-0.33, 0.86, [3, 4]]].forEach(([zf, lf, fi]) => {
     const base = node(w, 0, baseY, pz * zf);
-    digits.push({ nodes: chain(base, len * lf, [0.45, 0.3, 0.25], fw), sx, spread: zf, base, fi: i + 1 });
+    digits.push({ nodes: chain(base, len * lf, [0.45, 0.3, 0.25], fw), sx, spread: zf, base, fi });
   });
   // thumb: starts on the palm face near the index side, points down and forward
   const tBase = node(w, -sx * px * 0.35, -palmL * 0.35, pz * 0.42);
-  digits.push({ nodes: chain(tBase, len * 0.72, [0.55, 0.45], fw * 1.1), sx, thumb: true, base: tBase, fi: 0 });
+  digits.push({ nodes: chain(tBase, len * 0.72, [0.55, 0.45], fw), sx, thumb: true, base: tBase, fi: [0] });
   J["claw" + s] = digits;
   setClaw(digits, 0.2);
 }
-// g: one value for the whole hand, or five curls [thumb, index, middle, ring, pinky] (0 straight … 1 curled)
+// grip: one value for the whole hand, or five tracked curls [thumb, index, middle, ring, pinky] (0 straight … 1 curled)
 function setClaw(digits, grip) {
   if (!digits) return;
   const L = THREE.MathUtils.lerp;
   for (const d of digits) {
-    const g = Array.isArray(grip) ? grip[d.fi] : grip;
+    const g = Array.isArray(grip) ? d.fi.reduce((t, i) => t + grip[i], 0) / d.fi.length : grip;
     const [h1, h2, h3] = d.nodes;
     if (d.thumb) {
       // open: thumb swings out to the index side; fist: folds across the palm over the fingers
@@ -542,7 +543,7 @@ function setClaw(digits, grip) {
       h2.rotation.z = -d.sx * L(0.05, 0.7, g);
       continue;
     }
-    d.base.rotation.x = -d.spread * L(0.45, 0.05, g);        // fingers fan out when open
+    d.base.rotation.x = -d.spread * L(0.5, 0.05, g);         // fingers fan out when open
     h1.rotation.z = -d.sx * L(-0.08, 1.45, g);                // curl toward the palm (-sx)
     h2.rotation.z = -d.sx * L(0.04, 1.55, g);
     h3.rotation.z = -d.sx * L(0.03, 1.1, g);
