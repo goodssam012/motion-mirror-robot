@@ -1254,6 +1254,9 @@ let savedRobot = DEFAULT_ROBOT;
 try { savedRobot = localStorage.getItem(ROBOT_KEY) || DEFAULT_ROBOT; } catch {}
 let robot = buildRobot(savedRobot);
 let root = robot.root, J = robot.J;
+// How many people are tracked at once. Two people (two robots) works, but the AI then has to find and
+// follow every person and their hands each frame, which is too slow on phones, so it is set to one.
+const MAX_PEOPLE = 1;
 let actors = [null, null], cur = null;   // one actor per tracked person (see "Two people, two robots")
 scene.add(root);
 
@@ -1381,7 +1384,7 @@ function ensureHandLandmarker() {
   if (handLm || handLoading || !vision) return;
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: HAND_MODEL, delegate },
-    runningMode: "VIDEO", numHands: 4,
+    runningMode: "VIDEO", numHands: 2 * MAX_PEOPLE,
     minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
   });
   handLoading = HandLandmarker.createFromOptions(vision, opts("GPU"))
@@ -1620,7 +1623,7 @@ async function loadLandmarker(variant) {
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_URL(variant), delegate },
     runningMode: "VIDEO",
-    numPoses: 2,
+    numPoses: MAX_PEOPLE,
     minPoseDetectionConfidence: 0.5,
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
@@ -1985,6 +1988,7 @@ const NEAR = 0.3;        // a person moves less than this (in image widths) betw
 const MIN_GAP = 1.0;     // metres between the two robots on stage
 const ALIVE_MS = 700;    // an actor not seen for this long has a free slot
 function assignPeople(list, now) {
+  if (MAX_PEOPLE === 1) return list.length ? [[0, list[0]]] : [];
   const alive = [0, 1].map((k) => !!(actors[k]?.center && now - actors[k].seen < ALIVE_MS));
   const dist = (k, d) => Math.hypot(d.c.x - actors[k].center.x, d.c.y - actors[k].center.y);
   const dets = list.slice(0, 2);
