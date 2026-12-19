@@ -510,7 +510,7 @@ function taper(parent, len, rTop, rBot, mat, seg = 20) {
   parent.add(mesh(new THREE.CylinderGeometry(rTop, rBot, len, seg), mat, 0, -len / 2, 0));
   parent.add(ball(rBot, mat, 0, -len, 0, 1, 1, 1, seg));
 }
-// Four-finger hand hung on the wrist: a palm block, three fingers (three hinged segments each) and an
+// Three-finger hand hung on the wrist: a palm block, two fingers (three hinged segments each) and an
 // opposing thumb on the palm side near the index finger. setClaw() opens (grip 0) or makes a fist (grip 1).
 // Rest pose: hand hangs down -Y, palm faces the body (-sx on X), index side toward +Z.
 function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = true }) {
@@ -521,7 +521,7 @@ function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = tru
     : mesh(new THREE.BoxGeometry(bw, bh, bd), mat, x, y, z);
   w.add(box(px, palmL, pz, shell, 0, -palmL / 2 - 0.01, 0));
   const baseY = -palmL - 0.01, len = D.hand * 0.78;
-  const fw = pz * 0.28, ft = px * 0.66;              // finger width (Z) and thickness (X)
+  const fw = pz * 0.4, ft = px * 0.72;               // finger width (Z) and thickness (X)
   const digits = [];
   // a chain of hinged segments hanging down -Y from `base`
   const chain = (base, l, parts, width) => {
@@ -536,9 +536,10 @@ function claw(J, s, sx, D, { shell, joint, tip = shell, size = 0.09, round = tru
     });
     return nodes;
   };
-  // three fingers along the palm edge, slightly fanned. Each follows tracked finger(s) by index
-  // [thumb 0, index 1, middle 2, ring 3, pinky 4]: the outer one takes ring and pinky together.
-  [[0.33, 0.95, [1]], [0, 1, [2]], [-0.33, 0.86, [3, 4]]].forEach(([zf, lf, fi]) => {
+  // two fingers along the palm edge, slightly fanned. Each follows tracked finger(s) by index
+  // [thumb 0, index 1, middle 2, ring 3, pinky 4]: the first is the index finger, the second takes
+  // the middle, ring and little fingers together (so pointing still reads clearly).
+  [[0.26, 1, [1]], [-0.26, 0.92, [2, 3, 4]]].forEach(([zf, lf, fi]) => {
     const base = node(w, 0, baseY, pz * zf);
     digits.push({ nodes: chain(base, len * lf, [0.45, 0.3, 0.25], fw), sx, spread: zf, base, fi });
   });
