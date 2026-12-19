@@ -317,6 +317,13 @@
         <option value="heavy">최고 정확 (Heavy)</option>
       </select>
     </label>
+    <label class="field" for="selResponse">반응 속도
+      <select id="selResponse">
+        <option value="fast">빠르게 (조금 떨릴 수 있음)</option>
+        <option value="normal">보통</option>
+        <option value="smooth">부드럽게 (조금 늦음)</option>
+      </select>
+    </label>
   </section>
 
   <section id="clips" class="sheet" hidden aria-label="녹화 목록">
@@ -1290,8 +1297,18 @@ function setRobot(id) {
 }
 
 /* ---------- Pose filtering (One Euro filter) ---------- */
+// Response speed (설정 → 반응 속도): how hard the jitter filter and the joint easing smooth the motion.
+// Faster follows a movement sooner but lets a little more camera jitter through.
+const RESPONSE = {
+  smooth: { cut: 1.2, beta: 1.5, slerp: 0.55, root: 0.15 },
+  normal: { cut: 1.8, beta: 2.5, slerp: 0.7, root: 0.22 },
+  fast:   { cut: 3.0, beta: 4.0, slerp: 0.85, root: 0.35 },
+};
+const RESPONSE_KEY = "motion-mirror-response";
+let response = "normal";
+try { const v = localStorage.getItem(RESPONSE_KEY); if (RESPONSE[v]) response = v; } catch {}
 class OneEuro {
-  constructor(minCutoff = 1.2, beta = 1.5, dCutoff = 1.0) {
+  constructor(minCutoff = RESPONSE[response].cut, beta = RESPONSE[response].beta, dCutoff = 1.0) {
     Object.assign(this, { minCutoff, beta, dCutoff });
     this.reset();
   }
@@ -1376,6 +1393,9 @@ const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmar
 const REST_GRIP = 0.2;                     // relaxed, slightly curled fingers when no hand data
 const restFingers = () => [REST_GRIP, REST_GRIP, REST_GRIP, REST_GRIP, REST_GRIP];
 let handLm = null, handLoading = null, handFrame = 0;
+// running average of pose + hand model time per frame; above HAND_EVERY_MS the hands skip every other frame
+const HAND_EVERY_MS = 28;
+let poseCost = 0, handCost = 0, frameCost = 0;
 // latest hand-model measurement per robot side; palm vectors are in three.js space relative to the wrist
 let HANDS = {
   L: { t: -1e9, fingers: restFingers(), toPinky: new THREE.Vector3(), toIndex: new THREE.Vector3(), norm: null },
@@ -1385,6 +1405,56 @@ let HANDS = {
 let gripLive = { L: null, R: null };
 let gripNow = { L: restFingers(), R: restFingers() };
 
+// Fingers are found in close-ups: each wrist's neighbourhood (from the pose) is cut out of the camera
+// image, enlarged and laid side by side on a small canvas. Small hands far from the camera are found far
+// more reliably this way than in the whole picture, and the hand model can follow them frame to frame.
+const HAND_HOLD_MS = 500;                  // keep the last finger shape this long when a hand is missed
+const CROP = 192;
+const handCanvas = document.createElement("canvas");
+handCanvas.width = CROP * 2; handCanvas.height = CROP;
+const hctx = handCanvas.getContext("2d", { willReadFrequently: false });
+let handCrops = [null, null];
+function cutHands(norm) {
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!W || !norm) return false;
+  const px = (i) => ({ x: norm[i].x * W, y: norm[i].y * H });
+  const ok = (i) => (norm[i].visibility ?? 1) > 0.3;
+  const shoulder = Math.hypot((norm[11].x - norm[12].x) * W, (norm[11].y - norm[12].y) * H);
+  let any = false;
+  hctx.fillStyle = "#808080";
+  hctx.fillRect(0, 0, CROP * 2, CROP);
+  [[15, 13], [16, 14]].forEach(([wi, ei], slot) => {
+    handCrops[slot] = null;
+    if (!ok(wi)) return;
+    const w = px(wi), e = px(ei);
+    const fx = w.x - e.x, fy = w.y - e.y, fore = Math.hypot(fx, fy);
+    // hand centre a bit past the wrist; the box fits the hand with room to spare
+    const side = Math.min(Math.max(fore * 1.7, shoulder * 0.9, 56), Math.min(W, H));
+    const cx = w.x + fx * 0.4, cy = w.y + fy * 0.4;
+    const x0 = cx - side / 2, y0 = cy - side / 2, k = CROP / side, ox = slot * CROP;
+    hctx.save();
+    hctx.beginPath(); hctx.rect(ox, 0, CROP, CROP); hctx.clip();
+    hctx.setTransform(k, 0, 0, k, ox - x0 * k, -y0 * k);
+    hctx.drawImage(video, 0, 0, W, H);
+    hctx.restore();
+    handCrops[slot] = { x0, y0, k, ox };
+    any = true;
+  });
+  return any;
+}
+// hand model result on the crop canvas → points in the whole camera image
+function uncropHands(res) {
+  if (!res?.landmarks?.length) return res;
+  const W = video.videoWidth, H = video.videoHeight;
+  const landmarks = [], worldLandmarks = [];
+  res.landmarks.forEach((lm, i) => {
+    const slot = lm[0].x * 2 < 1 ? 0 : 1, c = handCrops[slot];
+    if (!c) return;
+    landmarks.push(lm.map((p) => ({ x: (c.x0 + (p.x * CROP * 2 - c.ox) / c.k) / W, y: (c.y0 + (p.y * CROP) / c.k) / H, z: p.z })));
+    worldLandmarks.push(res.worldLandmarks[i]);
+  });
+  return { landmarks, worldLandmarks };
+}
 function ensureHandLandmarker() {
   if (handLm || handLoading || !vision) return;
   const opts = (delegate) => ({
@@ -1451,7 +1521,7 @@ function ingestHands(res, norm, tMs) {
 function applyHands(tMs) {
   for (const [s, wr, pk, ix] of [["L", 15, 17, 19], ["R", 16, 18, 20]]) {
     const H = HANDS[s];
-    const fresh = tMs - H.t < 300;
+    const fresh = tMs - H.t < HAND_HOLD_MS;
     if (fresh) {
       P[pk].copy(P[wr]).add(H.toPinky);
       P[ix].copy(P[wr]).add(H.toIndex);
@@ -1467,7 +1537,7 @@ const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qp = new THREE.Qua
 const DOWN = new THREE.Vector3(0, -1, 0), FWD = new THREE.Vector3(0, 0, 1);
 const HEAD_PITCH_FIX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.33);
 const VIS_MIN = 0.5;
-const SLERP = 0.55;
+let SLERP = RESPONSE[response].slerp;
 
 const mid = (a, b, out) => out.addVectors(P[a], P[b]).multiplyScalar(0.5);
 const seen = (...ids) => ids.every((i) => VIS[i] > VIS_MIN);
@@ -1733,7 +1803,7 @@ function drawHands(w, h) {
   octx.fillStyle = "#ffe08a";
   const sets = actors.filter(Boolean).map((a) => (a === cur ? HANDS : a.HANDS));
   for (const H of sets.flatMap((S) => [S.L, S.R])) {
-    if (!H.norm || now - H.t > 300) continue;
+    if (!H.norm || now - H.t > HAND_HOLD_MS) continue;
     octx.beginPath();
     for (const { start, end } of HandLandmarker.HAND_CONNECTIONS) {
       octx.moveTo(H.norm[start].x * w, H.norm[start].y * h);
@@ -2032,6 +2102,7 @@ function pickController(list, now) {
     } else control.challenger = null;
   } else me = take(biggest);   // nobody in control yet: the person in front gets it
   control.center = me.c;
+  control.norm = me.norm;
   control.seen = now;
   return me;
 }
@@ -2389,7 +2460,8 @@ function detect(now) {
   lastVideoTime = video.currentTime;
   const tPose = performance.now();
   const res = landmarker.detectForVideo(video, now);
-  meterAdd("pose", performance.now() - tPose);
+  poseCost = performance.now() - tPose;
+  meterAdd("pose", poseCost);
   fpsCount++;
   if (now - fpsLast > 1000) { fps = Math.round((fpsCount * 1000) / (now - fpsLast)); fpsCount = 0; fpsLast = now; }
   if (res.worldLandmarks?.length) {
@@ -2398,11 +2470,14 @@ function detect(now) {
     let hands = null;
     if (!player.clip) {
       if (!handLm) ensureHandLandmarker();
-      else if ((++handFrame & 1) === 0) {
+      // every frame while the phone keeps up; every other frame when pose + hands take too long
+      else if ((frameCost < HAND_EVERY_MS || (++handFrame & 1) === 0) && cutHands(control.norm ?? res.landmarks[0])) {
         const tHand = performance.now();
-        hands = handLm.detectForVideo(video, now);
-        meterAdd("hand", performance.now() - tHand);
+        hands = uncropHands(handLm.detectForVideo(handCanvas, now));
+        handCost = performance.now() - tHand;
+        meterAdd("hand", handCost);
       }
+      frameCost += (poseCost + handCost - frameCost) * 0.1;
     }
     processPeople(res.landmarks.map((norm, i) => ({ norm, world: res.worldLandmarks[i] })), now, hands);
     const two = actors[1] && now - actors[1].seen < 300 && actors[1].bodyOk;
@@ -2473,7 +2548,7 @@ function renderMeter(now) {
   const cam = rate("cam"), ai = rate("ai"), fps = rate("render");
   const pose = avg("pose"), hand = avg("hand"), cap = avg("capture"), filt = avg("filter");
   const frameMs = 1000 / Math.max(cam || ai || 30, 1), renderMs = 1000 / Math.max(fps, 1);
-  const toResult = cap ?? (pose != null ? frameMs / 2 + pose + (hand ?? 0) / 2 : null);
+  const toResult = cap ?? (pose != null ? frameMs / 2 + pose + (hand ?? 0) : null);
   const show = ((1 - SLERP) / SLERP) * renderMs + renderMs / 2;     // joint easing + waiting for the screen
   const total = toResult != null ? toResult + (filt ?? 0) + show : null;
   const ms = (v) => (v == null ? "–" : `${Math.round(v)} ms`);
@@ -2490,7 +2565,7 @@ function renderMeter(now) {
     row("화면", `${fps} fps`, fpsCls(fps)) +
     `<hr>` +
     row("자세 인식", live ? ms(pose) : "–") +
-    row("손가락 인식 <small>(2장면에 1번)</small>", live ? ms(hand) : "–") +
+    row("손가락 인식", live ? ms(hand) : "–") +
     `<hr><h3>지연 (움직임 → 로봇)</h3>` +
     row(`카메라 → AI 결과 <small>${cap != null ? "실측" : "추정"}</small>`, live ? ms(toResult) : "–") +
     row("떨림 방지 필터", live && filt != null ? ms(filt) : "–") +
@@ -2541,7 +2616,7 @@ function frame() {
     for (const s of ["L", "R"]) {
       const ov = window.__gripOverride;
       const g = ov != null ? (Array.isArray(ov) ? ov : Array(5).fill(ov)) : gripSrc?.[s] ?? null;
-      for (let i = 0; i < 5; i++) gripNow[s][i] += ((g ? g[i] : REST_GRIP) - gripNow[s][i]) * 0.35;
+      for (let i = 0; i < 5; i++) gripNow[s][i] += ((g ? g[i] : REST_GRIP) - gripNow[s][i]) * 0.55;
       setClaw(J["claw" + s], gripNow[s]);
     }
     if (primary) {
@@ -2554,7 +2629,7 @@ function frame() {
       const x0 = actors[0].root.position.x, side = Math.sign(tx - x0) || 1;
       if (Math.abs(tx - x0) < MIN_GAP) tx = x0 + side * MIN_GAP;
     }
-    root.position.x += (tx - root.position.x) * 0.15;
+    root.position.x += (tx - root.position.x) * RESPONSE[response].root;
     groundLock(tracking && !upper ? liftRel * (robot.D.chestY + robot.D.shoulderY) * 1.1 : 0);
   }
   useActor(actors[0]);
@@ -2629,6 +2704,17 @@ selModel.addEventListener("change", async () => {
   catch (e) { showMsg(`<b>모델을 불러오지 못했습니다.</b><br>${e.message || e}`); }
   running = wasRunning && !!stream;
   setStatus(running ? "사람을 찾는 중…" : "대기 중", running ? "lost" : "idle");
+});
+const selResponse = $("selResponse");
+selResponse.value = response;
+selResponse.addEventListener("change", () => {
+  response = RESPONSE[selResponse.value] ? selResponse.value : "normal";
+  const r = RESPONSE[response];
+  SLERP = r.slerp;
+  // retune every live filter (each person on stage has their own set)
+  const sets = [filters, ...actors.filter(Boolean).map((a) => a.filters).filter(Boolean)];
+  for (const fs of sets) for (const f of fs) { f.minCutoff = r.cut; f.beta = r.beta; }
+  try { localStorage.setItem(RESPONSE_KEY, response); } catch {}
 });
 msgEl.addEventListener("click", hideMsg);
 
@@ -2814,6 +2900,8 @@ if (isHosted) {
 if (location.hash === "#debug") {
   window.__feedPose = (world, norm = world, hands = null) => { running = true; processPeople([{ world, norm }], performance.now(), hands); };
   window.__control = () => ({ ...control });
+  window.__handAge = () => ({ L: Math.round(performance.now() - HANDS.L.t), R: Math.round(performance.now() - HANDS.R.t) });
+  window.__handCanvas = handCanvas;
   window.__feedPeople = (list, hands = null) => { running = true; processPeople(list, performance.now(), hands); };
   window.__actors = () => actors.map((a) => a && { robot: robotOf(a).id, x: +(a === cur ? root : a.root).position.x.toFixed(2), visible: (a === cur ? root : a.root).visible, seen: Math.round(performance.now() - a.seen) });
   window.__person = () => ({ robot: robot.id, sig: person.sig, session: !!person.session, strikes: person.strikes });
